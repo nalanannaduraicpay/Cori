@@ -2,6 +2,7 @@
 .env
 data/
 uploads/
+samples/real/
 **/__pycache__/
 .pytest_cache/
 tests/

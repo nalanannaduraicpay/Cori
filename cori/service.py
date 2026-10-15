@@ -13,6 +13,7 @@ from cori.currency.parsing import format_amount
 from cori.db import mapping as M
 from cori.db import repository as repo
 from cori.graph.build_graph import run_batch_graph
+from cori.pdf import image_kind, image_to_pdf, pdf_name
 
 log = logging.getLogger(__name__)
 SUBMITTABLE = {M.STATUS_PENDING, M.STATUS_NEEDS_REVIEW}
@@ -25,9 +26,15 @@ class SubmissionError(ValueError):
 
 
 def register_upload(src: Path | bytes, original_filename: str) -> int:
+    """Store an uploaded PDF, or an invoice image (JPEG/PNG/TIFF) converted to
+    PDF, and register it as a PENDING invoice."""
     upload_dir = get_settings().upload_dir
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(original_filename).name)[:120] or "invoice.pdf"
+    if not isinstance(src, (bytes, bytearray)) and Path(src).suffix.lower() != ".pdf":
+        src = Path(src).read_bytes()
+    if isinstance(src, (bytes, bytearray)) and image_kind(src):
+        src, safe = image_to_pdf(bytes(src)), pdf_name(safe)
     dest = upload_dir / f"{uuid.uuid4().hex[:12]}_{safe}"
     if isinstance(src, (bytes, bytearray)):
         dest.write_bytes(src)

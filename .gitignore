@@ -4,4 +4,6 @@ __pycache__/
 .env
 data/
 uploads/
+# real client invoices + their expected-values JSON for scripts/eval_extraction.py
+samples/real/
 .pytest_cache/

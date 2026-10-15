@@ -163,7 +163,7 @@
         "tags": [
           "invoices"
         ],
-        "summary": "Upload a PDF and register it as a PENDING invoice (demo)",
+        "summary": "Upload a PDF or an invoice image (JPEG/PNG/TIFF) and register it as a PENDING invoice",
         "operationId": "upload_invoice_invoices_upload_post",
         "requestBody": {
           "content": {

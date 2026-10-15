@@ -7,10 +7,10 @@ from decimal import Decimal
 import pytest
 
 from cori.consensus.normalize import (
-    normalize_account, normalize_date, normalize_extraction, normalize_invoice_number, normalize_reference,
-    normalize_swift, normalize_vendor_name,
+    derive_due_date, normalize_account, normalize_date, normalize_extraction, normalize_invoice_number,
+    normalize_reference, normalize_swift, normalize_vendor_name,
 )
-from cori.models.schemas import ExtractedInvoice, ExtractedLineItem
+from cori.models.schemas import CoverNote, ExtractedInvoice, ExtractedLineItem
 
 
 @pytest.mark.parametrize("raw, key", [
@@ -43,6 +43,61 @@ def test_vendor_name_empty():
 ])
 def test_dates_to_iso(raw, expected):
     assert normalize_date(raw) == expected
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("18-Nov-2025", date(2025, 11, 18)),
+    ("18 Nov 2025", date(2025, 11, 18)),
+    ("Nov. 18, 2025", date(2025, 11, 18)),
+    ("Sept 3, 2026", date(2026, 9, 3)),
+    ("18th November 2025", date(2025, 11, 18)),
+    ("2025年11月18日", date(2025, 11, 18)),
+    ("令和7年11月18日", date(2025, 11, 18)),
+    ("令和元年5月1日", date(2019, 5, 1)),
+])
+def test_more_invoice_date_formats(raw, expected):
+    assert normalize_date(raw) == expected
+
+
+def test_ambiguous_slash_date_uses_vendor_country():
+    assert normalize_date("03/09/2026") == date(2026, 9, 3)          # day-first default
+    assert normalize_date("03/09/2026", "US") == date(2026, 3, 9)    # US vendor: month-first
+    assert normalize_date("03.09.2026", "US") == date(2026, 9, 3)    # dotted dates stay day-first
+
+
+@pytest.mark.parametrize("terms, expected", [
+    ("Please pay within 90 days", date(2026, 2, 16)),
+    ("Net 30", date(2025, 12, 18)),
+    ("payable in 14 calendar days", date(2025, 12, 2)),
+    ("10 business days", None),
+    ("end of month following", None),
+    ("upon receipt", None),
+])
+def test_derive_due_date_from_terms(terms, expected):
+    assert derive_due_date(date(2025, 11, 18), terms) == expected
+
+
+def test_due_date_derived_only_when_not_printed():
+    n = normalize_extraction(ExtractedInvoice(invoice_date="2025-11-18", payment_terms="within 90 days"))
+    assert n.due_date == date(2026, 2, 16) and n.due_date_derived
+    n = normalize_extraction(ExtractedInvoice(invoice_date="2025-11-18", due_date="2025-12-01",
+                                              payment_terms="within 90 days"))
+    assert n.due_date == date(2025, 12, 1) and not n.due_date_derived
+
+
+def test_matter_number_falls_back_to_cover_note():
+    note = CoverNote(approver="kgd", approval_text="21324.111 kgd approved", matter_number="21324.111")
+    n = normalize_extraction(ExtractedInvoice(cover_note=note))
+    assert n.matter_number == "21324.111" and n.matter_number_source == "cover_note"
+    assert n.cover_note.approval_text == "21324.111 kgd approved"
+    n = normalize_extraction(ExtractedInvoice(matter_number="2024-0702", cover_note=note))
+    assert n.matter_number == "2024-0702" and n.matter_number_source == "invoice"
+
+
+def test_new_context_fields_default_to_empty():
+    n = normalize_extraction(ExtractedInvoice())
+    assert n.bill_to_name is None and n.cover_note is None and n.invoice_pages == []
+    assert n.matter_number_source is None and not n.due_date_derived
 
 
 def test_unrecognised_date_raises():

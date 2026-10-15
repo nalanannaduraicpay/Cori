@@ -12,6 +12,7 @@ from cori import service
 from cori.config import get_settings
 from cori.db import mapping as M
 from cori.db import repository as repo
+from cori.pdf import image_kind
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -187,14 +188,17 @@ def get_batch(batch_id: str):
 
 
 @router.post("/invoices/upload", response_model=UploadResult, status_code=201, tags=["invoices"],
-             summary="Upload a PDF and register it as a PENDING invoice (demo)")
+             summary="Upload a PDF or an invoice image (JPEG/PNG/TIFF) and register it as a PENDING invoice")
 async def upload_invoice(file: UploadFile = File(...)):
     data = await file.read()
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "file too large")
-    if not data.startswith(b"%PDF"):
-        raise HTTPException(415, "only PDF files are accepted")
-    invoice_id = service.register_upload(data, file.filename or "invoice.pdf")
+    if not data.startswith(b"%PDF") and not image_kind(data):
+        raise HTTPException(415, "only PDF, JPEG, PNG or TIFF files are accepted")
+    try:
+        invoice_id = service.register_upload(data, file.filename or "invoice.pdf")
+    except ValueError as exc:  # unreadable image
+        raise HTTPException(415, f"could not read the image: {exc}") from exc
     inv = repo.get_invoice(invoice_id)
     return UploadResult(invoice_id=invoice_id, file_name=inv["original_filename"], status=inv["status"])
 

@@ -15,7 +15,7 @@ load_dotenv(ROOT / ".env")
 
 class ExtractorConfig(BaseModel):
     enabled: bool = True
-    method: str = "text"  # vision | text
+    method: str = "text"  # vision | ocr | text
     provider: str = "default"
     model: str = "default"
     prompt: str = "extractor_text.v1"

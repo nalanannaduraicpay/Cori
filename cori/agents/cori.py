@@ -31,8 +31,13 @@ _SEV_ORDER = {Severity.HIGH: 0, Severity.MEDIUM: 1, Severity.LOW: 2, Severity.IN
 
 def route(extractions: list[ExtractorResult], consensus: ConsensusResult | None,
           validation: ValidationResult | None, anomaly: AnomalyResult | None,
-          guardrail: CheckResult | None = None) -> tuple[DecisionStatus, list[Reason]]:
+          guardrail: CheckResult | None = None,
+          document_notes: list[str] | None = None) -> tuple[DecisionStatus, list[Reason]]:
     reasons: list[Reason] = []
+
+    for note in document_notes or []:  # e.g. pages beyond the page limit; informational only
+        reasons.append(Reason(code="DOCUMENT_NOTE", source="extraction", severity=Severity.LOW, message=note,
+                              blocking=False))
 
     if guardrail is not None and not guardrail.passed:
         reasons.append(Reason(code=guardrail.code or "CONTENT_GUARDRAIL", source="guardrail",
@@ -95,6 +100,8 @@ def summary_facts(decision: DecisionStatus, reasons: list[Reason], consensus: Co
         "vendor": (validation.vendor or {}).get("name") if validation and validation.vendor else (agreed.vendor_name if agreed else None),
         "invoice_number": agreed.invoice_number if agreed else None,
         "matter_number": agreed.matter_number if agreed else None,
+        "matter_number_source": agreed.matter_number_source if agreed else None,
+        "cover_note_approval": _cover_approval(agreed),
         "total": format_amount(agreed.total_amount, ccy) if agreed and agreed.total_amount is not None else None,
         "total_base": format_amount(validation.total_base, b.base_currency if b else "USD")
         if validation and validation.total_base is not None else None,
@@ -106,6 +113,15 @@ def summary_facts(decision: DecisionStatus, reasons: list[Reason], consensus: Co
         "reasons": [{"code": r.code, "severity": r.severity.value, "blocking": r.blocking, "message": r.message}
                     for r in reasons],
     }
+
+
+def _cover_approval(agreed) -> str | None:
+    """Short, quoted approval line from a cover email (context only, never a decision input)."""
+    note = agreed.cover_note if agreed else None
+    if not note or not (note.approval_text or note.approver):
+        return None
+    text = " - ".join(x for x in (note.approver, note.approval_text) if x)
+    return text[:200]
 
 
 def template_summary(facts: dict) -> str:

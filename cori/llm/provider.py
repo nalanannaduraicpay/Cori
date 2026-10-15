@@ -91,8 +91,11 @@ class LangChainProvider(LLMProvider):
         llm = self._chat.with_structured_output(schema, **kwargs)
         content: list[dict] = [{"type": "text", "text": user_text}]
         for img in images or []:
-            b64 = base64.b64encode(img).decode()
-            content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+            b64 = base64.b64encode(fit_image(img)).decode()
+            image_url = {"url": f"data:image/png;base64,{b64}"}
+            if self.provider_name == "azure":
+                image_url["detail"] = "high"  # small print on scans needs full tiling
+            content.append({"type": "image_url", "image_url": image_url})
         out = llm.invoke([SystemMessage(content=system), HumanMessage(content=content)])
         raw_msg = out.get("raw")
         raw_text = _raw_to_text(raw_msg)
@@ -107,6 +110,24 @@ class LangChainProvider(LLMProvider):
         from langchain_core.messages import HumanMessage, SystemMessage
         msg = self._chat.invoke([SystemMessage(content=system), HumanMessage(content=user)])
         return _raw_to_text(msg)
+
+
+MAX_IMAGE_EDGE = 2000  # px; larger pages are downscaled before sending
+
+
+def fit_image(png: bytes, max_edge: int = MAX_IMAGE_EDGE) -> bytes:
+    """Downscale a PNG page so its longest side is at most ``max_edge``."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(png)) as im:
+        if max(im.size) <= max_edge:
+            return png
+        scale = max_edge / max(im.size)
+        out = io.BytesIO()
+        im.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS).save(out, "PNG")
+        return out.getvalue()
 
 
 def _raw_to_text(msg) -> str:

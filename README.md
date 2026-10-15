@@ -19,7 +19,8 @@ Verified on 2026-10-13, Windows 11, Python 3.12, **Oracle AI Database 26ai Free 
 | Same, with the optional Extractor C turned on | **14/14** |
 | `pytest` (unit + SQLite integration + API) | 177 passed, 14 skipped (Oracle opt-in, live LLM) |
 | `CORI_TEST_ORACLE=1 pytest -m oracle` | 8 passed (agent-user privileges, `VECTOR` column, full pipeline) |
-| Live LLM extraction (Azure OpenAI / Anthropic) | **Not run.** No API keys were available, so every run above used the deterministic `mock` provider (see [Known limitations](#known-limitations)). |
+| Re-check after the OCR / real-invoice change (2026-10-15, SQLite, mock) | `pytest`: 210 passed, 22 skipped. `run_demo.py`: **14/14** |
+| Live LLM extraction (Azure OpenAI / Anthropic) and Document Intelligence OCR | **Not run.** No API keys were available, so every run above used the deterministic `mock` provider (see [Known limitations](#known-limitations)). |
 | `docker compose up` / GitHub Codespaces dev container | **Not run yet.** Docker is not installed on the build machine. The demo ran on a native Oracle 26ai Free install instead. |
 
 ---
@@ -75,7 +76,7 @@ The repo includes a dev container (`.devcontainer/`) with Python 3.12 and a priv
    ```
 3. Open the forwarded port 8000 (Ports tab) for the demo UI.
 
-The container's Oracle password (`CoriDevOnly_2026`, in `.devcontainer/docker-compose.devcontainer.yml`) is a **dev-only value for a throwaway database** that only the codespace can reach. Don't reuse it anywhere. To use live LLMs, add `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_ENDPOINT` or `ANTHROPIC_API_KEY` as Codespaces secrets, and set `LLM_PROVIDER` in `.env`. Codespaces run Linux, so use `python ...` rather than `.venv\Scripts\python ...`.
+The container's Oracle password (`CoriDevOnly_2026`, in `.devcontainer/docker-compose.devcontainer.yml`) is a **dev-only value for a throwaway database** that only the codespace can reach. Don't reuse it anywhere. To use live LLMs, add `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_ENDPOINT` or `ANTHROPIC_API_KEY` as Codespaces secrets, and set `LLM_PROVIDER` in `.env`. For OCR of scans, also add `AZURE_DOCINTEL_ENDPOINT` / `AZURE_DOCINTEL_KEY`. Codespaces run Linux, so use `python ...` rather than `.venv\Scripts\python ...`.
 
 ### Other commands
 
@@ -86,6 +87,8 @@ python scripts/export_openapi.py            # regenerate docs/openapi.json
 pytest                                      # unit + integration (throwaway SQLite, never touches Oracle)
 CORI_TEST_ORACLE=1 pytest -m oracle         # Oracle checks (reseeds the CORI_OWNER schema)
 pytest -m llm                               # live extraction, runs only when the provider key is set
+pytest -m "llm or docintel"                 # plus Azure Document Intelligence OCR (AZURE_DOCINTEL_*)
+python scripts/eval_extraction.py --synthetic   # field-level accuracy on samples/real/ (+ a scan fixture)
 ```
 
 ---
@@ -98,7 +101,7 @@ flowchart TD
     API -->|background task| SUP["Cori supervisor<br/>LangGraph batch graph"]
     SUP -->|"Send() per invoice<br/>max_concurrent_invoices"| L[load_document]
     L --> A["Extractor A<br/>vision model on page images"]
-    L --> B["Extractor B<br/>pdfplumber text + text model"]
+    L --> B["Extractor B<br/>Document Intelligence OCR + text model"]
     L -.->|config flag| C["Extractor C<br/>different provider/model"]
     A --> G["content_guardrail<br/>instruction-like text check"]
     B --> G
@@ -119,16 +122,44 @@ flowchart TD
 
 | Agent | Method | Output |
 |---|---|---|
-| **Extractor A** | Vision model reads PyMuPDF-rendered page images | `ExtractedInvoice` |
-| **Extractor B** | pdfplumber text layer, structured by a text model | `ExtractedInvoice` |
+| **Extractor A** | Vision model reads PyMuPDF-rendered page images (every page, including cover emails) | `ExtractedInvoice` |
+| **Extractor B** | Azure AI Document Intelligence OCR (`prebuilt-layout`, Markdown with page markers; reads scans and photos), structured by a text model. Falls back to the pdfplumber text layer when OCR is not configured | `ExtractedInvoice` |
 | **Extractor C** (off by default) | Text, with a different provider/model and a different prompt strategy | `ExtractedInvoice` |
-| **Content guardrail** | Regex scan of the PDF text layer (catches white or tiny hidden text) plus every extractor's raw output | `CheckResult` |
+| **Content guardrail** | Regex scan of the OCR text and the PDF text layer (catches white or tiny hidden text that OCR cannot see) plus every extractor's raw output | `CheckResult` |
 | **Consensus engine** | Normalize, then compare field by field (`cori/consensus`) | `ConsensusResult` with side-by-side disagreements |
 | **Validation agent** | Deterministic rules against Oracle through `db/repository.py` | `ValidationResult` |
 | **Anomaly agent** | Historical baselines in USD, rate, frequency, and vector similarity | `AnomalyResult` |
 | **Cori** | Fixed routing rules; the LLM writes the summary only | decision + reasons + summary |
 
 Extractors return amounts **exactly as printed** (for example `"12.450,00"`). Deterministic code parses them into `Decimal`, so locale handling never depends on a model. Structured output uses LangChain `with_structured_output` (tool calling). A schema failure is retried once, and then that extractor is marked failed.
+
+### Reading real-world invoices
+
+Every vendor lays out its invoice differently, and many arrive as scans, phone photos, or PDFs with a forwarded email in front. The two default extractors read each document in genuinely different ways, and both must agree on the critical fields:
+
+* **Extractor A** sends the page images (200 dpi, downscaled to at most 2000 px per side) to the vision model.
+* **Extractor B** sends the document to Azure AI Document Intelligence (`prebuilt-layout`). The OCR comes back as Markdown, with tables kept and a `<!-- page N -->` marker before each page, and a text model structures it. Set `AZURE_DOCINTEL_ENDPOINT` and `AZURE_DOCINTEL_KEY` in `.env` to turn it on.
+
+The v2 prompts (`cori/prompts/extractor_*.v2.md`) are written for documents the demo templates never exercise:
+
+* **Multi-page documents.** The model classifies each page (cover email, invoice, other) and records the invoice pages in `invoice_pages`. Header fields come only from invoice pages, and line items are combined across pages.
+* **Vendor vs. customer.** The vendor is the issuer: the letterhead, or the account holder in the payment instructions. It is never the bill-to party or an email sender. The bill-to party goes in `bill_to_name`.
+* **Cover emails.** Approval notes such as "21324.111 kgd approved" are captured in `cover_note`. If the invoice prints no matter number but the cover note gives one, it is used, with `matter_number_source = "cover_note"`. An approval in a cover note is recorded as context only. It never influences routing.
+* **Line items and amounts.** Flat-fee lines (no hours or rate), official fees, and disbursements are line items. Subtotal and tax are null when not printed. A code such as "Total JPY" or "Amount: JPY" counts as an explicitly printed currency.
+* **Dates and payment terms.** Dates are parsed deterministically, including `18-Nov-2025`, `Nov. 18, 2025`, `2025年11月18日` and `令和7年11月18日`. For ambiguous slash dates, the vendor's country decides month-first or day-first. Payment terms such as "within 90 days" give a derived `due_date` (flagged `due_date_derived`) when no due date is printed.
+
+The bill-to party, the vendor's and customer's references, payment terms, invoice pages, and cover note are kept in the agreed record and the decision `DETAIL` JSON. They are never compared, so they cannot block an invoice.
+
+Uploads accept PDF, JPEG, PNG, and TIFF. Images are converted to PDF on arrival, so everything downstream, including the PDF viewer, handles a single format. Documents longer than `pdf.max_pages` (10) produce a non-blocking `DOCUMENT_NOTE` reason instead of being silently truncated.
+
+**Measuring accuracy on your own invoices.** Put invoices in `samples/real/`, which is git-ignored so client data is never committed, each next to a hand-written `<same name>.expected.json`. Then run:
+
+```bash
+python scripts/eval_extraction.py              # per-field ok/XX table per extractor + consensus
+python scripts/eval_extraction.py --synthetic  # also a generated cover-email + JPY scan fixture (fictional data)
+```
+
+The expected values are written the way a person reads them (`"231,600"`, `"041-2717285"`) and are compared after the pipeline's own normalization. Supported keys are listed in `cori/evaluation.py`, and `EXPECTED` in `cori/samples/scanned_cover.py` is a complete example.
 
 ---
 
@@ -318,13 +349,17 @@ cori/
   currency/    parsing.py, fx.py, reference.py
   db/          connection.py, repository.py, mapping.py, migrate.py, seed.py, migrations/{oracle,sqlite}/
   llm/         provider.py (Azure OpenAI / Anthropic / embeddings), mock.py (offline stand-in)
+  ocr/         azure_di.py (Azure AI Document Intelligence layout OCR)
+  pdf.py       text layer / OCR selection, page rendering, image -> PDF
   prompts/     versioned prompt files + registry.py
   api/         main.py, routes.py, static/ (demo UI, plain HTML + JS)
   models/      schemas.py (Pydantic v2)
-  samples/     demo_data.py (shared dataset), generate.py (PDFs)
+  samples/     demo_data.py (shared dataset), generate.py (PDFs), scanned_cover.py (cover-email scan fixture)
+  evaluation.py  field-level scoring against expected values
   service.py   batch submit/run, decision view, feedback (shared by API and scripts)
-scripts/       run_demo.py, setup_demo.py, migrate.py, export_openapi.py
-tests/         unit, integration, guardrail, Oracle (opt-in), live LLM (key-gated)
+scripts/       run_demo.py, setup_demo.py, migrate.py, export_openapi.py, eval_extraction.py
+samples/real/  your real invoices + .expected.json for eval_extraction.py (git-ignored)
+tests/         unit, integration, guardrail, Oracle (opt-in), live LLM / OCR (key-gated)
 docs/          csharp_integration.md, openapi.json
 ```
 
@@ -334,11 +369,12 @@ docs/          csharp_integration.md, openapi.json
 
 These are demo shortcuts. They matter before production.
 
-* **No real LLM has been exercised.** Every verified run used `LLM_PROVIDER=mock`, a deterministic parser (`cori/llm/mock.py`) that knows the label vocabulary of the three demo templates.
+* **No real LLM or OCR has been exercised.** Every verified run used `LLM_PROVIDER=mock`, a deterministic parser (`cori/llm/mock.py`) that knows only the label vocabulary of the three demo templates. **The mock cannot read real-world invoices.** Varied layouts, scans, and cover emails need the Azure OpenAI and Document Intelligence keys.
   * Its "vision" extractor rebuilds text from PyMuPDF word boxes. That is a different code path from pdfplumber, but it is not an image model.
-  * The Azure OpenAI and Anthropic paths (structured output, image input) are implemented and wired into `tests/test_llm_live.py`, but they have not been run.
-  * With real models, expect some outcomes to change, especially the skewed scan: a vision model may read it while Extractor B still fails, which still routes to review.
-* **The low-quality scan reaches review because the extractors fail**, not because they disagree. With the mock, the image-only scan has no text layer for either extractor. Real disagreement handling is covered by the consensus unit tests.
+  * In mock mode, Document Intelligence is never called. Extractor B reads the pdfplumber text layer, exactly as before.
+  * The Azure OpenAI, Anthropic, and Document Intelligence paths are implemented and wired into `tests/test_llm_live.py` (`-m "llm or docintel"`) and `scripts/eval_extraction.py`, but they have not been run.
+  * With real models, expect some outcomes to change, especially the skewed scan: with OCR and a vision model, both extractors should now read it.
+* **The low-quality scan reaches review in mock mode because the extractors fail**, not because they disagree. The image-only scan has no text layer, and the mock does no OCR. Real disagreement handling is covered by the consensus unit tests.
 * **The prompt-injection check is a regex heuristic.** It can miss rephrased attacks, and it can flag legitimate text such as "please approve this invoice for payment". Both failure modes are fail-safe in the sense that a flag means review. The real protection is that the LLM never makes the routing decision. Instructions that exist only in an image are caught only after a vision model transcribes them.
 * **Background work is in-process** (FastAPI `BackgroundTasks`). A server restart abandons running batches. On startup they are marked `INTERRUPTED` and their invoices go back to `PENDING`. Use a real queue in production.
 * **Single API worker assumed.** New invoice IDs come from `MAX()+1` under a process lock. Use a sequence when IAS owns invoice registration.

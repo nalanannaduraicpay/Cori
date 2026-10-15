@@ -11,13 +11,14 @@ extractors:
     method: vision          # reads rendered page images
     provider: default
     model: default
-    prompt: extractor_vision.v1
+    prompt: extractor_vision.v2
   extractor_b:
     enabled: true
-    method: text            # pdfplumber text -> text LLM
+    method: ocr             # Azure Document Intelligence OCR (scans too) -> text LLM;
+                            # pdfplumber text layer if AZURE_DOCINTEL_* is unset or in mock mode
     provider: default
     model: default
-    prompt: extractor_text.v1
+    prompt: extractor_text.v2
   extractor_c:
     enabled: false          # optional third opinion: different provider/model
     method: text
@@ -61,5 +62,5 @@ summary:
   use_llm: true             # LLM writes the plain-language summary; routing is never LLM-driven
 
 pdf:
-  render_dpi: 150
-  max_pages: 5
+  render_dpi: 200           # page images for the vision extractor (downscaled to <= 2000 px per side)
+  max_pages: 10             # cover emails + multi-page invoices; pages beyond this are reported

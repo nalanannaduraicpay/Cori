@@ -256,26 +256,31 @@ def render_pdf(spec: SampleSpec, values: dict) -> bytes:
     return buf.getvalue()
 
 
-def degrade_to_scan(pdf_bytes: bytes, seed: str) -> bytes:
-    """Render to a low-res image, rotate, add noise, and wrap as an image-only PDF."""
+def degrade_to_scan(pdf_bytes: bytes, seed: str, dpi: int = 90, angle: float = 4.5,
+                    noise_divisor: int = 25) -> bytes:
+    """Render every page to a low-res image, rotate, add noise, and wrap as an
+    image-only PDF."""
     import pymupdf as fitz
     from PIL import Image, ImageFilter
     from reportlab.lib.utils import ImageReader
 
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        pix = doc[0].get_pixmap(dpi=90)
-        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+        pages = []
+        for page in doc:
+            pix = page.get_pixmap(dpi=dpi)
+            pages.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L"))
     rng = random.Random(seed)
-    img = img.rotate(4.5, expand=True, fillcolor=235, resample=Image.BICUBIC)
-    px = img.load()
-    for _ in range(img.width * img.height // 25):
-        x, y = rng.randrange(img.width), rng.randrange(img.height)
-        px[x, y] = rng.choice((0, 90, 255))
-    img = img.filter(ImageFilter.GaussianBlur(0.8))
     out = io.BytesIO()
     c = canvas.Canvas(out, pagesize=A4, invariant=1)
-    c.drawImage(ImageReader(img), 0, 0, width=A4[0], height=A4[1])
-    c.showPage()
+    for img in pages:
+        img = img.rotate(angle, expand=True, fillcolor=235, resample=Image.BICUBIC)
+        px = img.load()
+        for _ in range(img.width * img.height // noise_divisor):
+            x, y = rng.randrange(img.width), rng.randrange(img.height)
+            px[x, y] = rng.choice((0, 90, 255))
+        img = img.filter(ImageFilter.GaussianBlur(0.8))
+        c.drawImage(ImageReader(img), 0, 0, width=A4[0], height=A4[1])
+        c.showPage()
     c.save()
     return out.getvalue()
 

@@ -64,6 +64,7 @@ def audited(agent_name: str, model: str | None = DETERMINISTIC, prompt: str | No
 def build_invoice_graph(settings: Settings):
     extractors = settings.enabled_extractors()
     with_images = any(c.method == "vision" for c in extractors.values())
+    with_ocr = any(c.method == "ocr" for c in extractors.values())
 
     @audited("document_loader")
     def load(state: InvoiceState) -> dict:
@@ -71,10 +72,12 @@ def build_invoice_graph(settings: Settings):
         if not inv or not inv.get("file_path"):
             raise FileNotFoundError(f"invoice {state['invoice_id']} has no file")
         repo.update_invoice_status(state["invoice_id"], M.STATUS_IN_PROGRESS)
-        doc = load_document(inv["file_path"], with_images, settings.pdf.render_dpi, settings.pdf.max_pages)
+        doc = load_document(inv["file_path"], with_images, settings.pdf.render_dpi, settings.pdf.max_pages,
+                            ocr=with_ocr)
         return {"document": doc, "extractions": [],
                 "_audit": {"output": {"file_path": inv["file_path"], "pages": doc.page_count,
-                                      "text_chars": len(doc.text), "images": len(doc.images)}}}
+                                      "text_chars": len(doc.text), "text_source": doc.text_source,
+                                      "images": len(doc.images), "notes": doc.notes}}}
 
     def make_extractor_node(name: str):
         cfg = extractors[name]
@@ -93,7 +96,7 @@ def build_invoice_graph(settings: Settings):
 
     @audited("content_guardrail")
     def guardrail(state: InvoiceState) -> dict:
-        res = injection_check(state["document"].text, [e.raw_text for e in state.get("extractions", [])])
+        res = injection_check(state["document"].guardrail_text, [e.raw_text for e in state.get("extractions", [])])
         return {"guardrail": res, "_audit": {"output": res.model_dump(mode="json"),
                                              "status": "OK" if res.passed else "FAILED"}}
 
@@ -126,7 +129,9 @@ def build_invoice_graph(settings: Settings):
         extractions = sorted(state.get("extractions", []), key=lambda r: r.name)
         cons, val, anom = state.get("consensus"), state.get("validation"), state.get("anomaly")
         guard = state.get("guardrail")
-        decision, reasons = cori_agent.route(extractions, cons, val, anom, guard)
+        doc = state.get("document")
+        decision, reasons = cori_agent.route(extractions, cons, val, anom, guard,
+                                             document_notes=doc.notes if doc else None)
         repo.log_agent_run(batch_id=state["batch_id"], invoice_id=state["invoice_id"], agent_name="cori_router",
                            model_name=DETERMINISTIC, prompt_version="routing-rules.v1",
                            raw_output={"decision": decision.value,
@@ -163,12 +168,22 @@ def build_invoice_graph(settings: Settings):
     return g.compile()
 
 
+def _document_context(agreed) -> dict | None:
+    """Supporting context from the agreed record (bill-to, references, cover note)."""
+    if agreed is None:
+        return None
+    return agreed.model_dump(mode="json", include={
+        "bill_to_name", "vendor_reference", "customer_reference", "payment_terms", "due_date_derived",
+        "invoice_pages", "matter_number_source", "cover_note"})
+
+
 def persist_decision(batch_id, invoice_id, decision, reasons, summary, extractions, cons, val, anom, guard=None):
     flags = ([guard.model_dump(mode="json")] if guard and not guard.passed else []) + \
             ([c.model_dump(mode="json") for c in val.checks if not c.passed] if val else []) + \
             ([f.model_dump(mode="json") for f in anom.flags] if anom else [])
     detail = {
         "guardrail": guard.model_dump(mode="json") if guard else None,
+        "document": _document_context(cons.agreed if cons else None),
         "extractions": [{"name": e.name, "method": e.method, "provider": e.provider, "model": e.model_name,
                          "prompt_version": e.prompt_version, "status": e.status, "error": e.error,
                          "normalized": e.normalized.model_dump(mode="json") if e.normalized else None}

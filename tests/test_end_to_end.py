@@ -49,7 +49,7 @@ def test_audit_trail_reconstructs_every_step(processed):
                  "validation_agent", "anomaly_agent", "cori_router", "cori_summary"):
         assert step in agents
     ex = next(r for r in runs if r["agent_name"] == "extractor_a")
-    assert ex["model_name"] and ex["prompt_version"].startswith("extractor_vision.v1#")
+    assert ex["model_name"] and ex["prompt_version"].startswith("extractor_vision.v2#")
     assert ex["raw_output"]["extracted"]["total_amount"]
 
 
@@ -126,6 +126,20 @@ def test_api_send_to_cori_flow(client):
         "corrections": [{"field_name": "bank_account", "agent_value": "LV10...", "corrected_value": "DE89..."}]})
     assert fb.status_code == 201 and len(fb.json()["feedback_ids"]) == 2
     assert len(client.get(f"/invoices/{inv_id}/decision").json()["feedback"]) == 2
+
+
+def test_api_accepts_invoice_images_as_pdf(client):
+    import pymupdf
+    from cori.db import repository as repo
+    from cori.demo import SAMPLES_DIR
+    with pymupdf.open(SAMPLES_DIR / "01_clean_usd_harrington.pdf") as d:
+        jpg = d[0].get_pixmap(dpi=100).tobytes("jpeg")
+    up = client.post("/invoices/upload", files={"file": ("phone photo.jpg", jpg, "image/jpeg")})
+    assert up.status_code == 201 and up.json()["file_name"] == "phone_photo.pdf"
+    inv = repo.get_invoice(up.json()["invoice_id"])
+    with open(inv["file_path"], "rb") as fh:
+        assert fh.read(4) == b"%PDF"
+    assert client.get(f"/invoices/{inv['invoice_id']}/pdf").headers["content-type"] == "application/pdf"
 
 
 def test_api_rejects_bad_requests(client):

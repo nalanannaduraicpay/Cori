@@ -19,6 +19,21 @@ SCALAR_FIELDS = [
     "subtotal", "tax_amount", "total_amount", "client_number", "matter_number", "bank_name", "bank_account",
     "swift_bic",
 ]
+# Context fields: carried into the agreed record (most common non-empty value)
+# but never compared, so they cannot block an invoice.
+CONTEXT_FIELDS = [
+    "bill_to_name", "vendor_reference", "customer_reference", "payment_terms", "due_date_derived",
+    "invoice_pages", "matter_number_source", "cover_note",
+]
+
+
+def _context_value(records: list[NormalizedInvoice], field: str) -> Any:
+    values = [getattr(r, field) for r in records if getattr(r, field) not in (None, [], "", False)]
+    if not values:
+        return getattr(NormalizedInvoice(), field)
+    keyed = Counter(repr(v) for v in values)
+    best = keyed.most_common(1)[0][0]
+    return next(v for v in values if repr(v) == best)
 
 def currency_key(n: NormalizedInvoice) -> str | None:
     """ISO code when unambiguous, otherwise the ambiguous candidate set, e.g. '?CAD/USD/...'."""
@@ -156,7 +171,12 @@ def compare(results: list[ExtractorResult], cfg: ConsensusConfig) -> ConsensusRe
         currency_evidence=cur_src.currency_evidence,
         line_items=records[line_source].line_items,
         parse_errors=sorted({e for rec in records.values() for e in rec.parse_errors}),
+        **{f: _context_value(list(records.values()), f) for f in CONTEXT_FIELDS},
     )
+    if agreed.due_date is None:
+        agreed.due_date_derived = False
+    if agreed.matter_number is None:
+        agreed.matter_number_source = None
     missing_critical = [f for f in critical if field_status.get(f) == "missing"
                         and f not in ("bank_account", "swift_bic")]
     notes = []

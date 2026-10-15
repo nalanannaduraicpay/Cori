@@ -42,6 +42,17 @@ class FieldConfidence(BaseModel):
     confidence: float = Field(ge=0, le=1, description="0 to 1 confidence for that field")
 
 
+class CoverNote(BaseModel):
+    """A forwarding email / cover memo bundled with the invoice. Recorded as
+    supporting context only; it never approves anything by itself."""
+    sender: str | None = Field(None, description="Who sent the cover email / memo")
+    sent_date: str | None = Field(None, description="When it was sent, as printed")
+    approver: str | None = Field(None, description="Person who wrote an approval, if any (name or initials as written)")
+    approval_text: str | None = Field(None, description="The approval / instruction text exactly as written, e.g. '21324.111 kgd approved'")
+    matter_number: str | None = Field(None, description="Client-matter number written in the cover note, if any")
+    notes: str | None = Field(None, description="Any other short note from the cover page (e.g. 'Pending approval')")
+
+
 class ExtractedInvoice(BaseModel):
     """Fields an extraction agent pulls from one invoice document."""
     vendor_name: str | None = Field(None, description="Legal name of the vendor / law firm issuing the invoice")
@@ -61,6 +72,13 @@ class ExtractedInvoice(BaseModel):
     bank_account: str | None = Field(None, description="Beneficiary IBAN or account number")
     swift_bic: str | None = Field(None, description="Beneficiary SWIFT/BIC code")
     line_items: list[ExtractedLineItem] = Field(default_factory=list)
+    bill_to_name: str | None = Field(None, description="Customer the invoice is addressed to (bill-to); never the vendor")
+    vendor_reference: str | None = Field(None, description="Vendor's own reference, e.g. 'Our Ref'")
+    customer_reference: str | None = Field(None, description="Customer reference quoted by the vendor, e.g. 'Your Ref'")
+    payment_terms: str | None = Field(None, description="Payment terms as printed, e.g. 'within 90 days'")
+    invoice_pages: list[int] = Field(default_factory=list, description="1-based page numbers that belong to the invoice itself")
+    matter_number_source: str | None = Field(None, description="'invoice' if the matter number is printed on the invoice, 'cover_note' if taken from the cover email")
+    cover_note: CoverNote | None = Field(None, description="Forwarding email / cover memo bundled with the invoice, if any")
     field_confidence: list[FieldConfidence] = Field(default_factory=list)
 
 
@@ -95,6 +113,14 @@ class NormalizedInvoice(BaseModel):
     bank_account: str | None = None
     swift_bic: str | None = None
     line_items: list[NormalizedLineItem] = Field(default_factory=list)
+    bill_to_name: str | None = None
+    vendor_reference: str | None = None
+    customer_reference: str | None = None
+    payment_terms: str | None = None
+    due_date_derived: bool = False  # due_date computed from payment_terms, not printed
+    invoice_pages: list[int] = Field(default_factory=list)
+    matter_number_source: str | None = None
+    cover_note: CoverNote | None = None
     parse_errors: list[str] = Field(default_factory=list)
 
 

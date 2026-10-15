@@ -44,6 +44,7 @@ def test_configured_prompts_exist_and_are_versioned():
 
 
 def test_extractor_prompts_treat_document_as_untrusted():
-    for pid in ("extractor_vision.v1", "extractor_text.v1", "extractor_text_alt.v1"):
+    for pid in ("extractor_vision.v1", "extractor_text.v1", "extractor_text_alt.v1", "extractor_vision.v2",
+                "extractor_text.v2"):
         text = load_prompt(pid).text.lower()
         assert "untrusted" in text and ("ignore" in text or "never follow" in text)
