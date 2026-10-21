@@ -57,7 +57,7 @@ async function loadInvoices() {
   tb.innerHTML = rows.map((r) => `
     <tr class="clickable" data-id="${r.invoice_id}">
       <td><input type="checkbox" class="pick" value="${r.invoice_id}" ${["PENDING", "NEEDS_REVIEW"].includes(r.status) ? "" : "disabled"}></td>
-      <td class="mono">${r.invoice_id}</td><td>${esc(r.file_name)}</td>
+      <td class="mono">${r.invoice_id}</td><td>${esc(r.file_name)}${r.source === "PIPELINE" ? ' <span class="small muted">· via Invoice Pipeline</span>' : ""}</td>
       <td>${statusBadge(r.status)}</td><td class="small muted">${esc((r.created_at || "").replace("T", " "))}</td>
     </tr>`).join("");
   $("#empty").hidden = rows.length > 0;
@@ -145,6 +145,7 @@ function extractorTable(v) {
       ${e.status === "ok" ? "" : `<div class="badge bad">${esc(e.status)}</div><div class="small">${esc(e.error)}</div>`}</th>`).join("")}<th>Consensus</th></tr>`;
   const val = (e, f) => {
     if (!e.normalized) return "";
+    if ((e.fields_not_provided || []).includes(f)) return "(not supplied)";
     if (f === "currency") return e.normalized.currency || (e.normalized.currency_candidates?.length ? `? ${e.normalized.currency_candidates.join("/")}` : "");
     return e.normalized[f] ?? "";
   };
@@ -174,6 +175,18 @@ function baselineBlock(a) {
   </dl>`;
 }
 
+function pipelineBlock(p) {
+  if (!p) return "";
+  const keys = [["doc", p.doc_id], ["prep_key", p.prep_key], ["batch_key", p.batch_key], ["extraction", p.extraction_id]]
+    .filter(([, x]) => x != null).map(([k, x]) => `${k} ${esc(x)}`).join(" · ");
+  const checks = p.checks || [];
+  const cls = (r) => (r === "PASS" ? "check-ok" : r === "SKIP" ? "muted" : "check-bad");
+  return `<h3>Source: Invoice Pipeline</h3>
+    <p class="small">${keys} · model ${esc(p.model_name || "unknown")} · Stage 4 status <b>${esc(p.validation_status || "n/a")}</b></p>
+    ${checks.length ? `<ul class="reasons">${checks.map((c) => `<li class="${cls(c.result)}"><span class="mono small">${esc(c.result)}</span>
+      <span>${esc(c.check_name)}${c.detail ? ` - ${esc(c.detail)}` : ""}</span></li>`).join("")}</ul>` : ""}`;
+}
+
 async function showDetail(id) {
   const v = await api(`/invoices/${id}/decision`);
   const p = $("#detail-panel"); p.hidden = false;
@@ -188,6 +201,7 @@ async function showDetail(id) {
       <div><a class="btn secondary" href="/invoices/${encodeURIComponent(v.invoice_id)}/pdf" target="_blank" rel="noopener">Open PDF</a>
       <a class="btn secondary" href="/invoices/${encodeURIComponent(v.invoice_id)}/audit" target="_blank" rel="noopener">Audit trail</a></div></div>
     <div class="summary"><b>Cori:</b> ${esc(v.summary)}</div>
+    ${pipelineBlock(v.pipeline)}
     <h3>Reasons</h3>
     ${v.reasons.length ? `<ul class="reasons">${v.reasons.map((r) => `<li>${sevBadge(r.severity)}
       <span class="mono small">${esc(r.code)}</span><span>${esc(r.message)}</span>${r.blocking ? "" : '<span class="badge info">note</span>'}</li>`).join("")}</ul>`

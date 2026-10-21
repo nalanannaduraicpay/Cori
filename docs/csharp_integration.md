@@ -203,6 +203,7 @@ Feedback is stored in `REVIEW_FEEDBACK` for audit and tuning. It does not change
 | Method + path | Purpose |
 |---|---|
 | `GET /health` | `{"status": "ok", "database": "ok", "db_backend": "oracle", "llm_provider": "...", "extractors": [...]}`. `status` is `degraded` when the database is unreachable. |
+| `POST /invoices/from-pipeline` | Multipart `file` + `payload` (InvoicePipeline Stage 3 extraction and Stage 4 checks). Registers a `PENDING` invoice that Cori cross-checks with one of its own extractors. See [`pipeline_integration.md`](pipeline_integration.md). |
 | `POST /invoices/upload` | Demo only: multipart `file` (PDF, max 20 MB). Registers a `PENDING` invoice and returns `201 {"invoice_id", "file_name", "status"}`. Returns `415` if the file isn't a PDF and `413` if it's too large. In IAS, invoices already exist; Cori reads `INVOICES.FILE_PATH`. |
 | `GET /invoices?status=PENDING` | Uploaded invoices with their status and latest decision |
 | `GET /batches?limit=20` | Recent batches |

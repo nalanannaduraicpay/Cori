@@ -179,3 +179,22 @@ CREATE TABLE AGENT_INVOICE_EXTRACTS (
 /
 CREATE INDEX IX_AGENT_EXTRACTS_VENDOR ON AGENT_INVOICE_EXTRACTS (VENDOR_ID, INVOICE_NUMBER)
 /
+-- InvoicePipeline output received with an invoice (POST /invoices/from-pipeline):
+-- the Stage 3 extraction exactly as sent, the Stage 4 checks, and the pipeline
+-- keys needed to write the fields back to the invoice entry later.
+CREATE TABLE AGENT_PIPELINE_INPUTS (
+  INVOICE_ID         NUMBER        PRIMARY KEY,
+  DOC_ID             NUMBER        NOT NULL,
+  PREP_KEY           NUMBER,
+  BATCH_KEY          NUMBER,
+  CLIENT_KEY         NUMBER,
+  EXTRACTION_ID      NUMBER,
+  MODEL_NAME         VARCHAR2(100),
+  EXTRACTION_JSON    CLOB          NOT NULL CHECK (EXTRACTION_JSON IS JSON),
+  VALIDATION_STATUS  VARCHAR2(10),
+  CHECKS             CLOB          CHECK (CHECKS IS JSON),
+  RECEIVED_AT        TIMESTAMP     DEFAULT SYSTIMESTAMP NOT NULL
+)
+/
+CREATE UNIQUE INDEX UX_AGENT_PIPELINE_DOC ON AGENT_PIPELINE_INPUTS (DOC_ID, NVL(EXTRACTION_ID, -1))
+/

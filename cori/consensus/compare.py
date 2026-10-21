@@ -112,14 +112,22 @@ def compare(results: list[ExtractorResult], cfg: ConsensusConfig) -> ConsensusRe
     field_status: dict[str, str] = {}
     disagreements: list[Disagreement] = []
     passed = True
-    n = len(ok)
 
     for field in SCALAR_FIELDS:
-        clusters = _cluster(field, records, cfg.fuzzy_threshold)
-        values = {name: _display(_value(rec, field)) for name, rec in records.items()}
-        top = clusters[0]
-        top_value = _value(records[top[0]], field)
         is_critical = field in critical
+        # A source that never supplies a field (e.g. the pipeline has no subtotal) is left
+        # out for non-critical fields; critical fields always need every source.
+        providers = records if is_critical else {
+            name: rec for name, rec in records.items() if field not in by_name[name].fields_not_provided}
+        if not providers:
+            field_status[field] = "missing"
+            agreed_values[field] = None
+            continue
+        n = len(providers)
+        clusters = _cluster(field, providers, cfg.fuzzy_threshold)
+        values = {name: _display(_value(rec, field)) for name, rec in providers.items()}
+        top = clusters[0]
+        top_value = _value(providers[top[0]], field)
         if len(top) == n:
             field_status[field] = "missing" if top_value is None else "unanimous"
             agreed_values[field] = top_value
@@ -137,7 +145,7 @@ def compare(results: list[ExtractorResult], cfg: ConsensusConfig) -> ConsensusRe
             agreed_values[field] = None
             resolution = "critical field not unanimous - needs human review"
         else:
-            best = max(ok, key=lambda r: _confidence(r, field))
+            best = max((by_name[name] for name in providers), key=lambda r: _confidence(r, field))
             agreed_values[field] = _value(best.normalized, field)
             resolution = f"no majority; used highest-confidence value from {best.name} (low confidence)"
         disagreements.append(Disagreement(field=field, critical=is_critical, values=values, resolution=resolution))
@@ -145,6 +153,7 @@ def compare(results: list[ExtractorResult], cfg: ConsensusConfig) -> ConsensusRe
     # line items: count + amounts must match; wording differences are fine
     sigs = {name: _line_signature(rec) for name, rec in records.items()}
     sig_counts = Counter(sigs.values())
+    n = len(ok)
     top_sig, top_count = sig_counts.most_common(1)[0]
     if top_count == n:
         field_status["line_items"] = "unanimous"
@@ -157,7 +166,10 @@ def compare(results: list[ExtractorResult], cfg: ConsensusConfig) -> ConsensusRe
             values={name: f"{len(rec.line_items)} lines; amounts {', '.join(str(a) for a in sigs[name])}"
                     for name, rec in records.items()},
             resolution="line item count/amounts differ"))
-    line_source = next(name for name, s in sigs.items() if s == top_sig)
+    # Of the sources that agree, keep the line items that name timekeepers (the rate
+    # check groups by timekeeper; the pipeline does not send them). First wins on a tie.
+    line_source = max((name for name, s in sigs.items() if s == top_sig),
+                      key=lambda name: sum(1 for li in records[name].line_items if li.timekeeper))
 
     # build the agreed record
     first = records[ok[0].name]

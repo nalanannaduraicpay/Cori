@@ -14,6 +14,7 @@ from cori.db import mapping as M
 from cori.db import repository as repo
 from cori.graph.build_graph import run_batch_graph
 from cori.pdf import image_kind, image_to_pdf, pdf_name
+from cori.pipeline.schemas import PipelineSubmission
 
 log = logging.getLogger(__name__)
 SUBMITTABLE = {M.STATUS_PENDING, M.STATUS_NEEDS_REVIEW}
@@ -25,7 +26,11 @@ class SubmissionError(ValueError):
         self.details = details or {}
 
 
-def register_upload(src: Path | bytes, original_filename: str) -> int:
+class DuplicateSubmission(SubmissionError):
+    """The same pipeline document + extraction was already sent to Cori."""
+
+
+def register_upload(src: Path | bytes, original_filename: str, source: str = "UPLOAD") -> int:
     """Store an uploaded PDF, or an invoice image (JPEG/PNG/TIFF) converted to
     PDF, and register it as a PENDING invoice."""
     upload_dir = get_settings().upload_dir
@@ -40,7 +45,28 @@ def register_upload(src: Path | bytes, original_filename: str) -> int:
         dest.write_bytes(src)
     else:
         shutil.copyfile(src, dest)
-    return repo.register_pending_invoice(str(dest.resolve()), safe)
+    return repo.register_pending_invoice(str(dest.resolve()), safe, source)
+
+
+def register_pipeline_submission(src: Path | bytes, submission: PipelineSubmission,
+                                 filename: str | None = None) -> int:
+    """Register a document that arrives with InvoicePipeline output as a PENDING
+    invoice and store the pipeline's extraction + Stage 4 checks next to it.
+    It is processed like any other invoice once it is sent to Cori."""
+    existing = repo.find_pipeline_input(submission.doc_id, submission.extraction_id)
+    if existing:
+        raise DuplicateSubmission("This pipeline document and extraction were already sent to Cori",
+                                  {"invoice_id": existing["invoice_id"], "doc_id": submission.doc_id,
+                                   "extraction_id": submission.extraction_id})
+    name = filename or submission.original_filename or f"pipeline_doc_{submission.doc_id}.pdf"
+    invoice_id = register_upload(src, name, source="PIPELINE")
+    repo.insert_pipeline_input(
+        invoice_id=invoice_id, doc_id=submission.doc_id, prep_key=submission.prep_key,
+        batch_key=submission.batch_key, client_key=submission.client_key, extraction_id=submission.extraction_id,
+        model_name=submission.model_name, extraction_json=submission.extraction_text(),
+        validation_status=submission.validation_status,
+        checks=[c.model_dump(mode="json") for c in submission.checks])
+    return invoice_id
 
 
 def submit_batch(invoice_ids: list[int], submitted_by: str) -> str:
@@ -109,7 +135,7 @@ def decision_view(invoice_id: int) -> dict | None:
         return None
     d = repo.get_latest_decision(invoice_id)
     view = {"invoice_id": invoice_id, "file_name": inv.get("original_filename"), "status": inv["status"],
-            "decision": None}
+            "source": inv.get("source"), "decision": None}
     if not d:
         return view
     detail = d.get("detail") or {}
@@ -145,6 +171,7 @@ def decision_view(invoice_id: int) -> dict | None:
                "pair": f"{ccy}->{base}" if ccy else None},
         "consensus": consensus,
         "extractions": detail.get("extractions", []),
+        "pipeline": detail.get("pipeline"),
         "validation_checks": ([detail["guardrail"]] if detail.get("guardrail") else []) + validation.get("checks", []),
         "anomaly": {"flags": anomaly.get("flags", []), "baseline": baseline, "z_score": anomaly.get("z_score"),
                     "skipped_reason": anomaly.get("skipped_reason"),

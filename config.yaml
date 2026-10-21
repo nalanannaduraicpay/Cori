@@ -64,3 +64,13 @@ summary:
 pdf:
   render_dpi: 200           # page images for the vision extractor (downscaled to <= 2000 px per side)
   max_pages: 10             # cover emails + multi-page invoices; pages beyond this are reported
+
+pipeline:                   # invoices sent with InvoicePipeline output (POST /invoices/from-pipeline)
+  enabled: true
+  cross_check_extractor: extractor_b   # Cori's own second read; the other extractors are skipped
+  matter_number_field: matter_number   # custom_fields key; falls back to client_reference
+  client_number_field: client_number   # custom_fields key
+  block_on: [FAIL, WARN]               # Stage 4 check results that send the invoice to review
+  advisory_checks:                     # Stage 4 checks shown as notes only
+    - line_item_sum                    # compares lines to the tax-inclusive total; Cori checks subtotal + tax itself
+    - description_length               # GEX description field limit; not an approval question

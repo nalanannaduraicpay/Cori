@@ -4,15 +4,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from cori import service
 from cori.config import get_settings
 from cori.db import mapping as M
 from cori.db import repository as repo
 from cori.pdf import image_kind
+from cori.pipeline.schemas import PipelineSubmission, loads_exact
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -60,10 +61,15 @@ class UploadResult(BaseModel):
     status: str
 
 
+class PipelineUploadResult(UploadResult):
+    doc_id: int = Field(..., description="InvoicePipeline DOCUMENTS.DOC_ID the invoice was registered for")
+
+
 class InvoiceSummary(BaseModel):
     invoice_id: int
     file_name: str | None
     status: str
+    source: str | None = Field(None, description="UPLOAD | PIPELINE")
     created_at: datetime | None
     decision: str | None = None
 
@@ -109,6 +115,7 @@ class DecisionOut(BaseModel):
     invoice_id: int
     file_name: str | None = None
     status: str = Field(..., description="Current IAS status of the invoice")
+    source: str | None = Field(None, description="UPLOAD | PIPELINE (sent with InvoicePipeline output)")
     decision: str | None = Field(None, description="ADVANCED_TO_APPROVAL | NEEDS_REVIEW | null if not processed")
     batch_id: str | None = None
     summary: str | None = Field(None, description="Cori's plain-language summary")
@@ -118,6 +125,8 @@ class DecisionOut(BaseModel):
     fx: FxOut | None = None
     consensus: dict[str, Any] | None = Field(None, description="Field status and side-by-side disagreements")
     extractions: list[dict[str, Any]] = Field(default_factory=list)
+    pipeline: dict[str, Any] | None = Field(
+        None, description="InvoicePipeline keys (doc_id, prep_key, ...), Stage 4 validation_status and checks")
     validation_checks: list[dict[str, Any]] = Field(default_factory=list)
     anomaly: dict[str, Any] | None = Field(None, description="Flags, baseline (base + native currency), similar invoices")
     feedback: list[dict[str, Any]] = Field(default_factory=list)
@@ -203,6 +212,34 @@ async def upload_invoice(file: UploadFile = File(...)):
     return UploadResult(invoice_id=invoice_id, file_name=inv["original_filename"], status=inv["status"])
 
 
+@router.post("/invoices/from-pipeline", response_model=PipelineUploadResult, status_code=201, tags=["invoices"],
+             summary="Register an invoice that comes with InvoicePipeline output (Stage 3 fields + Stage 4 checks)",
+             responses={409: {"description": "This doc_id + extraction_id was already sent; detail has invoice_id"},
+                        422: {"description": "Payload is not a valid PipelineSubmission"}})
+async def upload_from_pipeline(
+        file: UploadFile = File(..., description="The invoice PDF (or a JPEG/PNG/TIFF image)"),
+        payload: str = Form(..., description="PipelineSubmission as JSON (see docs/pipeline_integration.md)")):
+    try:
+        submission = PipelineSubmission.model_validate(loads_exact(payload))
+    except ValueError as exc:  # invalid JSON or pydantic ValidationError
+        errors = exc.errors(include_url=False, include_context=False) if isinstance(exc, ValidationError) else str(exc)
+        raise HTTPException(422, {"message": "invalid pipeline payload", "errors": errors}) from exc
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "file too large")
+    if not data.startswith(b"%PDF") and not image_kind(data):
+        raise HTTPException(415, "only PDF, JPEG, PNG or TIFF files are accepted")
+    try:
+        invoice_id = service.register_pipeline_submission(data, submission, file.filename or None)
+    except service.DuplicateSubmission as exc:
+        raise HTTPException(409, {"message": str(exc), **exc.details}) from exc
+    except ValueError as exc:  # unreadable image
+        raise HTTPException(415, f"could not read the image: {exc}") from exc
+    inv = repo.get_invoice(invoice_id)
+    return PipelineUploadResult(invoice_id=invoice_id, file_name=inv["original_filename"], status=inv["status"],
+                                doc_id=submission.doc_id)
+
+
 @router.get("/invoices", response_model=list[InvoiceSummary], tags=["invoices"],
             summary="Uploaded invoices (pending and processed)")
 def list_invoices(status: list[str] | None = Query(None)):
@@ -210,7 +247,7 @@ def list_invoices(status: list[str] | None = Query(None)):
     for inv in repo.list_invoices(status):
         d = repo.get_latest_decision(inv["invoice_id"]) if inv["status"] not in (M.STATUS_PENDING,) else None
         out.append(InvoiceSummary(invoice_id=inv["invoice_id"], file_name=inv.get("original_filename"),
-                                  status=inv["status"], created_at=inv.get("created_at"),
+                                  status=inv["status"], source=inv.get("source"), created_at=inv.get("created_at"),
                                   decision=d["decision"] if d else None))
     return out
 

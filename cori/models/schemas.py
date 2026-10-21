@@ -137,6 +137,9 @@ class ExtractorResult(BaseModel):
     normalized: NormalizedInvoice | None = None
     raw_text: str | None = None  # model raw response, for the audit trail
     duration_ms: int = 0
+    # Fields this source never supplies (e.g. the pipeline has no subtotal). Consensus
+    # leaves them out for non-critical fields instead of counting a disagreement.
+    fields_not_provided: list[str] = Field(default_factory=list)
 
 
 # --------------------------------------------------------------------------
@@ -246,7 +249,7 @@ class AnomalyResult(BaseModel):
 # --------------------------------------------------------------------------
 class Reason(BaseModel):
     code: str
-    source: str  # extraction | consensus | validation | anomaly | guardrail | system
+    source: str  # extraction | consensus | validation | anomaly | guardrail | pipeline | system
     severity: Severity
     message: str
     blocking: bool = True  # False = informational (e.g. LOW anomaly notes)

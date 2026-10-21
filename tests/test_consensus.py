@@ -105,3 +105,37 @@ def test_currency_disagreement_is_critical(invoice):
     b = invoice.model_copy(update={"currency": "CAD", "currency_candidates": ["CAD"]})
     res = compare([make_result("a", invoice), make_result("b", b)], CFG)
     assert not res.passed and any(d.field == "currency" for d in res.disagreements)
+
+
+# --- sources that do not supply a field (InvoicePipeline) ---------------------------
+def _pipeline(inv, missing):
+    return make_result("pipeline", inv).model_copy(update={"fields_not_provided": missing})
+
+
+def test_field_a_source_does_not_supply_is_not_a_disagreement(invoice):
+    p = invoice.model_copy(update={"subtotal": None, "tax_amount": None, "vendor_id": None})
+    res = compare([make_result("extractor_b", invoice.model_copy(update={"vendor_id": "V001"})),
+                   _pipeline(p, ["subtotal", "tax_amount", "vendor_id"])], CFG)
+    assert res.passed and not res.disagreements
+    assert res.field_status["subtotal"] == "unanimous" and res.agreed.subtotal == Decimal("1500.00")
+    assert res.agreed.vendor_id == "V001"
+
+
+def test_critical_field_is_compared_even_if_marked_not_supplied(invoice):
+    p = invoice.model_copy(update={"total_amount": None})
+    res = compare([make_result("extractor_b", invoice), _pipeline(p, ["total_amount"])], CFG)
+    assert not res.passed and any(d.field == "total_amount" and d.critical for d in res.disagreements)
+
+
+def test_field_supplied_by_no_source_is_missing(invoice):
+    a = invoice.model_copy(update={"due_date": None})
+    res = compare([_pipeline(a, ["due_date"]), _pipeline(a.model_copy(), ["due_date"])
+                   .model_copy(update={"name": "other"})], CFG)
+    assert res.passed and res.field_status["due_date"] == "missing" and res.agreed.due_date is None
+
+
+def test_agreed_line_items_keep_timekeepers(invoice):
+    bare = [li.model_copy(update={"timekeeper": None}) for li in invoice.line_items]
+    res = compare([make_result("a_pipeline_like", invoice.model_copy(update={"line_items": bare})),
+                   make_result("b", invoice)], CFG)
+    assert res.passed and [li.timekeeper for li in res.agreed.line_items] == ["A. Harrington", "J. Patel"]

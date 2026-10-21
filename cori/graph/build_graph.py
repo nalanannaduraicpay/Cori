@@ -5,8 +5,12 @@ Batch graph (Cori supervisor):
     (bounded by ``max_concurrency`` = config max_concurrent_invoices)
 
 Per-invoice subgraph:
-    START -> load_document -> extractor_a | extractor_b | extractor_c (parallel)
+    START -> load_document -> extractor_a | extractor_b | extractor_c | pipeline_extraction (parallel)
           -> content_guardrail -> consensus -> validation -> anomaly -> decide -> END
+
+An invoice sent with InvoicePipeline output runs ``pipeline_extraction`` plus
+only the configured cross-check extractor; the other extractors skip
+themselves. Any other invoice runs the extractors and skips the pipeline node.
 
 Every node writes an AGENT_RUNS row (agent, model, prompt version, output)
 so any decision can be reconstructed.
@@ -32,6 +36,8 @@ from cori.db import repository as repo
 from cori.graph.state import BatchState, InvoiceState
 from cori.models.schemas import DecisionStatus, Reason, Severity
 from cori.pdf import load_document
+from cori.pipeline.adapter import pipeline_extractor_result, pipeline_reasons
+from cori.pipeline.schemas import PipelineInput
 
 log = logging.getLogger(__name__)
 DETERMINISTIC = "deterministic-python"
@@ -63,8 +69,14 @@ def audited(agent_name: str, model: str | None = DETERMINISTIC, prompt: str | No
 
 def build_invoice_graph(settings: Settings):
     extractors = settings.enabled_extractors()
-    with_images = any(c.method == "vision" for c in extractors.values())
-    with_ocr = any(c.method == "ocr" for c in extractors.values())
+    pcfg = settings.pipeline
+    if pcfg.enabled and pcfg.cross_check_extractor not in extractors:
+        raise ValueError(f"pipeline.cross_check_extractor {pcfg.cross_check_extractor!r} is not an enabled "
+                         f"extractor (enabled: {', '.join(extractors) or 'none'})")
+
+    def runs(name: str, pipeline: PipelineInput | None) -> bool:
+        """Pipeline invoices get one Cori read (the cross-check); others get every extractor."""
+        return pipeline is None or name == pcfg.cross_check_extractor
 
     @audited("document_loader")
     def load(state: InvoiceState) -> dict:
@@ -72,18 +84,25 @@ def build_invoice_graph(settings: Settings):
         if not inv or not inv.get("file_path"):
             raise FileNotFoundError(f"invoice {state['invoice_id']} has no file")
         repo.update_invoice_status(state["invoice_id"], M.STATUS_IN_PROGRESS)
-        doc = load_document(inv["file_path"], with_images, settings.pdf.render_dpi, settings.pdf.max_pages,
-                            ocr=with_ocr)
-        return {"document": doc, "extractions": [],
+        row = repo.get_pipeline_input(state["invoice_id"]) if pcfg.enabled else None
+        pipeline = PipelineInput.model_validate(row) if row else None
+        active = [c for n, c in extractors.items() if runs(n, pipeline)]
+        doc = load_document(inv["file_path"], any(c.method == "vision" for c in active), settings.pdf.render_dpi,
+                            settings.pdf.max_pages, ocr=any(c.method == "ocr" for c in active))
+        return {"document": doc, "pipeline": pipeline, "extractions": [],
                 "_audit": {"output": {"file_path": inv["file_path"], "pages": doc.page_count,
                                       "text_chars": len(doc.text), "text_source": doc.text_source,
-                                      "images": len(doc.images), "notes": doc.notes}}}
+                                      "images": len(doc.images), "notes": doc.notes,
+                                      "pipeline": pipeline.keys() if pipeline else None}}}
 
     def make_extractor_node(name: str):
         cfg = extractors[name]
 
         @audited(name)
         def node(state: InvoiceState) -> dict:
+            if not runs(name, state.get("pipeline")):
+                return {"extractions": [], "_audit": {"status": "SKIPPED", "output": {
+                    "skipped": f"invoice has InvoicePipeline output; {pcfg.cross_check_extractor} is the cross-check"}}}
             res = run_extractor(name, cfg, state["document"])
             return {"extractions": [res],
                     "_audit": {"model": f"{res.provider}:{res.model_name}", "prompt": res.prompt_version,
@@ -93,6 +112,20 @@ def build_invoice_graph(settings: Settings):
                                           "extracted": res.raw.model_dump(mode="json") if res.raw else None,
                                           "normalized": res.normalized.model_dump(mode="json") if res.normalized else None}}}
         return node
+
+    @audited("pipeline_extraction")
+    def pipeline_node(state: InvoiceState) -> dict:
+        inp = state.get("pipeline")
+        if inp is None:
+            return {"extractions": [], "_audit": {"status": "SKIPPED", "output": {"skipped": "no pipeline input"}}}
+        res, mapping = pipeline_extractor_result(inp, pcfg)
+        return {"extractions": [res],
+                "_audit": {"model": f"{res.provider}:{res.model_name}", "prompt": res.prompt_version,
+                           "status": "OK" if res.status == "ok" else "FAILED", "error": res.error,
+                           "output": {"status": res.status, "pipeline": inp.keys(), "mapping": mapping,
+                                      "fields_not_provided": res.fields_not_provided,
+                                      "extracted": res.raw.model_dump(mode="json") if res.raw else None,
+                                      "normalized": res.normalized.model_dump(mode="json") if res.normalized else None}}}
 
     @audited("content_guardrail")
     def guardrail(state: InvoiceState) -> dict:
@@ -130,8 +163,10 @@ def build_invoice_graph(settings: Settings):
         cons, val, anom = state.get("consensus"), state.get("validation"), state.get("anomaly")
         guard = state.get("guardrail")
         doc = state.get("document")
+        pipeline = state.get("pipeline")
         decision, reasons = cori_agent.route(extractions, cons, val, anom, guard,
-                                             document_notes=doc.notes if doc else None)
+                                             document_notes=doc.notes if doc else None,
+                                             pipeline_reasons=pipeline_reasons(pipeline, pcfg))
         repo.log_agent_run(batch_id=state["batch_id"], invoice_id=state["invoice_id"], agent_name="cori_router",
                            model_name=DETERMINISTIC, prompt_version="routing-rules.v1",
                            raw_output={"decision": decision.value,
@@ -144,22 +179,26 @@ def build_invoice_graph(settings: Settings):
                            model_name=model, prompt_version=prompt, raw_output={"facts": facts, "summary": summary},
                            started_at=s_started, finished_at=repo.now(), status="OK")
         persist_decision(state["batch_id"], state["invoice_id"], decision, reasons, summary, extractions, cons, val,
-                         anom, guard)
+                         anom, guard, pipeline)
         return {"decision": decision, "reasons": reasons, "summary": summary}
 
     g = StateGraph(InvoiceState)
     g.add_node("load_document", load)
     for name in extractors:
         g.add_node(name, make_extractor_node(name))
+    sources = list(extractors)
+    if pcfg.enabled:
+        g.add_node("pipeline_extraction", pipeline_node)
+        sources.append("pipeline_extraction")
     g.add_node("content_guardrail", guardrail)
     g.add_node("consensus", consensus)
     g.add_node("validation", validation)
     g.add_node("anomaly", anomaly)
     g.add_node("decide", decide)
     g.add_edge(START, "load_document")
-    for name in extractors:
+    for name in sources:
         g.add_edge("load_document", name)
-    g.add_edge(list(extractors), "content_guardrail")  # join: wait for every extractor
+    g.add_edge(sources, "content_guardrail")  # join: wait for every extractor and the pipeline node
     g.add_edge("content_guardrail", "consensus")
     g.add_edge("consensus", "validation")
     g.add_edge("validation", "anomaly")
@@ -177,7 +216,8 @@ def _document_context(agreed) -> dict | None:
         "invoice_pages", "matter_number_source", "cover_note"})
 
 
-def persist_decision(batch_id, invoice_id, decision, reasons, summary, extractions, cons, val, anom, guard=None):
+def persist_decision(batch_id, invoice_id, decision, reasons, summary, extractions, cons, val, anom, guard=None,
+                     pipeline: PipelineInput | None = None):
     flags = ([guard.model_dump(mode="json")] if guard and not guard.passed else []) + \
             ([c.model_dump(mode="json") for c in val.checks if not c.passed] if val else []) + \
             ([f.model_dump(mode="json") for f in anom.flags] if anom else [])
@@ -186,8 +226,11 @@ def persist_decision(batch_id, invoice_id, decision, reasons, summary, extractio
         "document": _document_context(cons.agreed if cons else None),
         "extractions": [{"name": e.name, "method": e.method, "provider": e.provider, "model": e.model_name,
                          "prompt_version": e.prompt_version, "status": e.status, "error": e.error,
+                         "fields_not_provided": e.fields_not_provided,
                          "normalized": e.normalized.model_dump(mode="json") if e.normalized else None}
                         for e in extractions],
+        "pipeline": {**pipeline.keys(), "validation_status": pipeline.validation_status,
+                     "checks": [c.model_dump(mode="json") for c in pipeline.checks]} if pipeline else None,
         "validation": val.model_dump(mode="json") if val else None,
         "anomaly": anom.model_dump(mode="json") if anom else None,
     }
@@ -236,8 +279,10 @@ def build_batch_graph(settings: Settings | None = None):
             reason = Reason(code="PROCESSING_ERROR", source="system", severity=Severity.HIGH,
                             message=f"Cori could not finish processing: {type(exc).__name__}: {exc}")
             try:
+                row = repo.get_pipeline_input(invoice_id)  # keep the pipeline keys on the error decision too
                 persist_decision(batch_id, invoice_id, DecisionStatus.NEEDS_REVIEW, [reason],
-                                 f"Needs review: {reason.message}", [], None, None, None)
+                                 f"Needs review: {reason.message}", [], None, None, None,
+                                 pipeline=PipelineInput.model_validate(row) if row else None)
             except Exception:
                 log.exception("could not persist error decision for %s", invoice_id)
                 repo.update_batch_item(batch_id, invoice_id, status="ERROR", step="error")

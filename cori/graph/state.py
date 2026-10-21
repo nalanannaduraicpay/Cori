@@ -8,12 +8,14 @@ from cori.models.schemas import (
     AnomalyResult, CheckResult, ConsensusResult, DecisionStatus, ExtractorResult, Reason, ValidationResult,
 )
 from cori.pdf import DocumentContent
+from cori.pipeline.schemas import PipelineInput
 
 
 class InvoiceState(TypedDict, total=False):
     batch_id: str
     invoice_id: int
     document: Optional[DocumentContent]
+    pipeline: Optional[PipelineInput]  # InvoicePipeline output sent with this invoice, if any
     extractions: Annotated[list[ExtractorResult], operator.add]  # fan-in from parallel extractors
     guardrail: Optional[CheckResult]  # instruction-like text aimed at AI systems
     consensus: Optional[ConsensusResult]

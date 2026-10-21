@@ -2,10 +2,10 @@
 -- {AGENT} is replaced with ORACLE_AGENT_USER by scripts/migrate.py.
 --
 -- Read-only: reference + historical tables.
--- Write: AGENT_* tables (incl. AGENT_INVOICE_EXTRACTS), INVOICE_EMBEDDINGS,
---        AGENT_DECISIONS, REVIEW_FEEDBACK.
+-- Write: AGENT_* tables (incl. AGENT_INVOICE_EXTRACTS; AGENT_PIPELINE_INPUTS is insert-only),
+--        INVOICE_EMBEDDINGS, AGENT_DECISIONS, REVIEW_FEEDBACK.
 -- Demo-only exceptions on INVOICES (documented in README):
---   INSERT  - /invoices/upload registers a PENDING invoice row
+--   INSERT  - /invoices/upload and /invoices/from-pipeline register a PENDING invoice row
 --   UPDATE(STATUS) - Cori moves an invoice to ADVANCED_TO_APPROVAL / NEEDS_REVIEW
 -- No DELETE is granted anywhere.
 
@@ -42,4 +42,6 @@ GRANT SELECT, INSERT ON AGENT_DECISIONS TO {AGENT}
 GRANT SELECT, INSERT ON REVIEW_FEEDBACK TO {AGENT}
 /
 GRANT SELECT, INSERT, UPDATE ON AGENT_INVOICE_EXTRACTS TO {AGENT}
+/
+GRANT SELECT, INSERT ON AGENT_PIPELINE_INPUTS TO {AGENT}
 /

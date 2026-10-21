@@ -20,6 +20,8 @@ Verified on 2026-10-13, Windows 11, Python 3.12, **Oracle AI Database 26ai Free 
 | `pytest` (unit + SQLite integration + API) | 177 passed, 14 skipped (Oracle opt-in, live LLM) |
 | `CORI_TEST_ORACLE=1 pytest -m oracle` | 8 passed (agent-user privileges, `VECTOR` column, full pipeline) |
 | Re-check after the OCR / real-invoice change (2026-10-15, SQLite, mock) | `pytest`: 210 passed, 22 skipped. `run_demo.py`: **14/14** |
+| InvoicePipeline input (2026-10-20, SQLite, mock): `pytest` | 255 passed, 22 skipped |
+| `run_demo.py --pipeline`, in-process and `--api` (HTTP, `POST /invoices/from-pipeline`) | **14/14** each; upload path still **14/14** |
 | Live LLM extraction (Azure OpenAI / Anthropic) and Document Intelligence OCR | **Not run.** No API keys were available, so every run above used the deterministic `mock` provider (see [Known limitations](#known-limitations)). |
 | `docker compose up` / GitHub Codespaces dev container | **Not run yet.** Docker is not installed on the build machine. The demo ran on a native Oracle 26ai Free install instead. |
 
@@ -83,6 +85,7 @@ The container's Oracle password (`CoriDevOnly_2026`, in `.devcontainer/docker-co
 ```bash
 python scripts/migrate.py --seed            # drop + recreate the Cori schema and seed history
 python scripts/run_demo.py --api http://localhost:8000   # run the samples through the HTTP API
+python scripts/run_demo.py --pipeline       # send the samples with InvoicePipeline output (also with --api)
 python scripts/export_openapi.py            # regenerate docs/openapi.json
 pytest                                      # unit + integration (throwaway SQLite, never touches Oracle)
 CORI_TEST_ORACLE=1 pytest -m oracle         # Oracle checks (reseeds the CORI_OWNER schema)
@@ -163,6 +166,18 @@ The expected values are written the way a person reads them (`"231,600"`, `"041-
 
 ---
 
+## Input from InvoicePipeline
+
+InvoicePipeline already extracts invoice fields with AI (its Stage 3) and checks them (Stage 4). `POST /invoices/from-pipeline` takes the PDF plus that output (`doc_id`, `prep_key`, the Stage 3 JSON, and the Stage 4 checks) and registers a `PENDING` invoice.
+
+When Cori processes it, the pipeline's extraction counts as one source, and **one** of Cori's own extractors (`pipeline.cross_check_extractor`, default `extractor_b`) reads the same PDF as the second. The usual rules then apply unchanged: both reads must agree on every critical field, and validation and anomaly checks run against IAS data. The pipeline's Stage 4 FAIL and WARN results become `PIPELINE_*` reasons that block advancement. The exception is the advisory checks (`line_item_sum`, `description_length`), which only add notes.
+
+Fields the pipeline does not send (subtotal, tax, vendor ID, due date) come from Cori's read and are not counted as disagreements. The matter number comes from `custom_fields.matter_number`, or else `client_reference`.
+
+Full contract, field mapping, reason codes, a C# example and known gaps: [`docs/pipeline_integration.md`](docs/pipeline_integration.md). Writing the agreed fields back into the invoice entry is the next phase; the pipeline keys it needs are stored in `AGENT_PIPELINE_INPUTS`.
+
+---
+
 ## How routing decisions are made
 
 Routing is fixed code in `cori/agents/cori.py` (`route()`). No LLM is involved. An invoice is **advanced to approval only if all of these are true**:
@@ -186,6 +201,8 @@ Otherwise the status is `NEEDS_REVIEW`, and **every** reason is listed, most sev
 | anomaly | `TOTAL_ZSCORE_HIGH`, and `RATE_SPIKE` when more than 3x the threshold | HIGH |
 | anomaly | `TOTAL_ABOVE_P95`, `TOTAL_ABOVE_GLOBAL_THRESHOLD`, `RATE_SPIKE`, `BILLING_FREQUENCY_HIGH` | MEDIUM |
 | anomaly | `COLD_START_BASELINE`, `CURRENCY_NOT_VENDOR_DEFAULT` | LOW (note only) |
+| pipeline | `PIPELINE_<CHECK_NAME>` for a Stage 4 FAIL (HIGH) or WARN (MEDIUM), e.g. `PIPELINE_VENDOR_ACCOUNT_NAME_MATCH`; `PIPELINE_VALIDATION_FAIL` / `_WARN` | HIGH / MEDIUM (blocks) |
+| pipeline | `PIPELINE_LINE_ITEM_SUM`, `PIPELINE_DESCRIPTION_LENGTH` (advisory checks), `PIPELINE_NOTE` (Stage 3 `extraction_notes`) | LOW (note only) |
 | system | `PROCESSING_ERROR` (an unexpected exception for one invoice; the rest of the batch continues) | HIGH |
 
 ---
@@ -272,6 +289,9 @@ The result is the agreed record plus every disagreement, with each extractor's v
 | `max_concurrent_invoices` | 4 | Invoices processed in parallel per batch |
 | `embeddings.provider` | `local` | `local` (offline hashed bag-of-words) or `azure` |
 | `summary.use_llm` | true | Let the LLM write the summary (falls back to the template) |
+| `pipeline.enabled / cross_check_extractor` | true / `extractor_b` | Accept InvoicePipeline input; which Cori extractor cross-checks it |
+| `pipeline.matter_number_field / client_number_field` | `matter_number` / `client_number` | `custom_fields` keys (matter falls back to `client_reference`) |
+| `pipeline.block_on / advisory_checks` | `[FAIL, WARN]` / `[line_item_sum, description_length]` | Stage 4 results that block; checks that only add notes |
 
 Point `CORI_CONFIG` at another file to override it, for example to turn on Extractor C. `.env` holds connections and secrets: `DB_BACKEND`, `ORACLE_*`, `LLM_PROVIDER` (`azure`, `anthropic`, or `mock`), and the provider keys and deployments.
 
@@ -287,7 +307,7 @@ Every table and column name lives in **one file, `cori/db/mapping.py`**. Reposit
    ```
    Nothing else changes, as long as each logical column has a physical equivalent.
 2. **Map the status values** at the bottom of `mapping.py` (`STATUS_PENDING`, `STATUS_ADVANCED`, `STATUS_NEEDS_REVIEW`, `STATUS_HISTORICAL`, `STATUS_IN_PROGRESS`) to the IAS workflow states. `STATUS_HISTORICAL` is the status that counts as approved history for baselines.
-3. **Keep Cori's own tables** (`AGENT_BATCHES`, `AGENT_BATCH_ITEMS`, `AGENT_RUNS`, `AGENT_DECISIONS`, `AGENT_INVOICE_EXTRACTS`, `INVOICE_EMBEDDINGS`, `REVIEW_FEEDBACK`). Create them in a Cori schema with `001_schema.sql`, minus the reference tables.
+3. **Keep Cori's own tables** (`AGENT_BATCHES`, `AGENT_BATCH_ITEMS`, `AGENT_RUNS`, `AGENT_DECISIONS`, `AGENT_INVOICE_EXTRACTS`, `AGENT_PIPELINE_INPUTS`, `INVOICE_EMBEDDINGS`, `REVIEW_FEEDBACK`). Create them in a Cori schema with `001_schema.sql`, minus the reference tables.
 4. **Grants**: give `CORI_AGENT` `SELECT` on the mapped IAS tables, and `UPDATE` on only the IAS status column (or replace `update_invoice_status` with a call to an IAS stored procedure, if IAS moves invoices that way).
 5. **Joins IAS may model differently** (worth checking first):
    * `MATTERS.client_id`
@@ -307,6 +327,7 @@ Every table and column name lives in **one file, `cori/db/mapping.py`**. Reposit
 | `AGENT_RUNS` | Audit trail, one row per agent step (`RAW_OUTPUT` JSON) | read/write |
 | `AGENT_DECISIONS` | Decision, reasons, consensus, flags, detail JSON, FX rate used | read/insert |
 | `AGENT_INVOICE_EXTRACTS` | Agreed header per processed invoice (duplicate check across submissions) | read/write |
+| `AGENT_PIPELINE_INPUTS` | InvoicePipeline output received with an invoice: keys, Stage 3 JSON as sent, Stage 4 checks | read/insert |
 | `REVIEW_FEEDBACK` | Reviewer corrections and cleared flags | read/insert |
 
 Changes from the table list in the original brief:
@@ -314,6 +335,7 @@ Changes from the table list in the original brief:
 * `INVOICES` gained `SOURCE` and `ORIGINAL_FILENAME`
 * `AGENT_DECISIONS` gained `SUMMARY`, `DETAIL`, and `FX_RATE_DATE`
 * `AGENT_RUNS` gained `ERROR_MESSAGE`
+* added `AGENT_PIPELINE_INPUTS`; `INVOICES.SOURCE` can be `PIPELINE`
 
 ---
 
@@ -351,16 +373,18 @@ cori/
   llm/         provider.py (Azure OpenAI / Anthropic / embeddings), mock.py (offline stand-in)
   ocr/         azure_di.py (Azure AI Document Intelligence layout OCR)
   pdf.py       text layer / OCR selection, page rendering, image -> PDF
+  pipeline/    schemas.py (InvoicePipeline payload), adapter.py (Stage 3 JSON -> extraction, Stage 4 -> reasons)
   prompts/     versioned prompt files + registry.py
   api/         main.py, routes.py, static/ (demo UI, plain HTML + JS)
   models/      schemas.py (Pydantic v2)
-  samples/     demo_data.py (shared dataset), generate.py (PDFs), scanned_cover.py (cover-email scan fixture)
+  samples/     demo_data.py (shared dataset), generate.py (PDFs), scanned_cover.py (cover-email scan fixture),
+               pipeline_payloads.py (InvoicePipeline-style payloads for the samples)
   evaluation.py  field-level scoring against expected values
   service.py   batch submit/run, decision view, feedback (shared by API and scripts)
 scripts/       run_demo.py, setup_demo.py, migrate.py, export_openapi.py, eval_extraction.py
 samples/real/  your real invoices + .expected.json for eval_extraction.py (git-ignored)
 tests/         unit, integration, guardrail, Oracle (opt-in), live LLM / OCR (key-gated)
-docs/          csharp_integration.md, openapi.json
+docs/          csharp_integration.md, pipeline_integration.md, openapi.json
 ```
 
 ---

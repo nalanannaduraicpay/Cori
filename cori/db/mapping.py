@@ -91,13 +91,19 @@ AGENT_INVOICE_EXTRACTS = Table("AGENT_INVOICE_EXTRACTS", invoice_id="INVOICE_ID"
                                invoice_date="INVOICE_DATE", currency="CURRENCY", total="TOTAL",
                                total_usd="TOTAL_USD", decision="DECISION", updated_at="UPDATED_AT")
 
+AGENT_PIPELINE_INPUTS = Table("AGENT_PIPELINE_INPUTS", invoice_id="INVOICE_ID", doc_id="DOC_ID",
+                              prep_key="PREP_KEY", batch_key="BATCH_KEY", client_key="CLIENT_KEY",
+                              extraction_id="EXTRACTION_ID", model_name="MODEL_NAME",
+                              extraction_json="EXTRACTION_JSON", validation_status="VALIDATION_STATUS",
+                              checks="CHECKS", received_at="RECEIVED_AT")
+
 REVIEW_FEEDBACK = Table("REVIEW_FEEDBACK", feedback_id="FEEDBACK_ID", invoice_id="INVOICE_ID",
                         field_name="FIELD_NAME", agent_value="AGENT_VALUE",
                         corrected_value="CORRECTED_VALUE", reviewer="REVIEWER",
                         reviewed_at="REVIEWED_AT", flag_cleared="FLAG_CLEARED")
 
 ALL_TABLES = [
-    REVIEW_FEEDBACK, AGENT_INVOICE_EXTRACTS, AGENT_DECISIONS, AGENT_RUNS, AGENT_BATCH_ITEMS, AGENT_BATCHES,
+    REVIEW_FEEDBACK, AGENT_PIPELINE_INPUTS, AGENT_INVOICE_EXTRACTS, AGENT_DECISIONS, AGENT_RUNS, AGENT_BATCH_ITEMS, AGENT_BATCHES,
     INVOICE_EMBEDDINGS, INVOICE_LINE_ITEMS, INVOICES, MATTERS, CLIENTS,
     VENDOR_BANK_ACCOUNTS, VENDOR_CURRENCIES, VENDORS, FX_RATES, CURRENCIES,
 ]  # drop order (children first)

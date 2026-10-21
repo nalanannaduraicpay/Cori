@@ -4,6 +4,8 @@ batch, and print expected vs actual decisions.
     python scripts/run_demo.py                 # in-process (same code path as the API worker)
     python scripts/run_demo.py --api http://localhost:8000   # through the HTTP API
     python scripts/run_demo.py --no-seed       # reuse the current DB (re-registers samples)
+    python scripts/run_demo.py --pipeline      # send each sample with InvoicePipeline output
+                                               # (also works with --api: POST /invoices/from-pipeline)
 """
 from __future__ import annotations
 
@@ -17,43 +19,52 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cori.config import get_settings  # noqa: E402
-from cori.demo import SAMPLES_DIR, compare_outcomes, load_expected, setup  # noqa: E402
+from cori.demo import SAMPLES_DIR, compare_outcomes, load_expected, register_samples, setup  # noqa: E402
 
 
-def run_in_process(no_seed: bool) -> dict[str, dict]:
+def run_in_process(no_seed: bool, mode: str) -> dict[str, dict]:
     from cori import service
     from cori.samples.generate import generate
 
     if no_seed:
-        expected = generate(SAMPLES_DIR)
-        registered = {e["file"]: service.register_upload(SAMPLES_DIR / e["file"], e["file"]) for e in expected}
+        registered = register_samples(generate(SAMPLES_DIR), mode)
     else:
-        registered = setup()["registered"]
+        registered = setup(mode=mode)["registered"]
     batch_id = service.submit_batch(list(registered.values()), "run_demo")
+    s = get_settings()
+    sources = (f"InvoicePipeline output + {s.pipeline.cross_check_extractor}" if mode == "pipeline"
+               else ", ".join(s.enabled_extractors()))
     print(f"Batch {batch_id}: {len(registered)} invoices sent to Cori "
-          f"(extractors: {', '.join(get_settings().enabled_extractors())}, LLM_PROVIDER={get_settings().llm_provider}, "
-          f"DB_BACKEND={get_settings().db_backend})")
+          f"(sources: {sources}, LLM_PROVIDER={s.llm_provider}, "
+          f"DB_BACKEND={s.db_backend})")
     t = time.time()
     service.run_batch(batch_id)
     print(f"Processed in {time.time() - t:.1f}s\n")
     return {f: service.decision_view(i) for f, i in registered.items()}
 
 
-def run_via_api(base: str, no_seed: bool) -> dict[str, dict]:
+def run_via_api(base: str, no_seed: bool, mode: str) -> dict[str, dict]:
     import httpx
+    from cori.pipeline.schemas import dumps_exact
     from cori.samples.generate import generate
+    from cori.samples.pipeline_payloads import payloads
 
     if not no_seed:
         setup(register=False)
     else:
         generate(SAMPLES_DIR)
-    expected = load_expected()
+    expected = load_expected(mode)
+    by_file = payloads() if mode == "pipeline" else {}
     with httpx.Client(base_url=base, timeout=60) as c:
         c.get("/health").raise_for_status()
         ids = {}
         for e in expected:
             with open(SAMPLES_DIR / e["file"], "rb") as fh:
-                r = c.post("/invoices/upload", files={"file": (e["file"], fh, "application/pdf")})
+                files = {"file": (e["file"], fh, "application/pdf")}
+                if mode == "pipeline":
+                    r = c.post("/invoices/from-pipeline", files=files, data={"payload": dumps_exact(by_file[e["file"]])})
+                else:
+                    r = c.post("/invoices/upload", files=files)
                 r.raise_for_status()
                 ids[e["file"]] = r.json()["invoice_id"]
         r = c.post("/batches", json={"invoice_ids": list(ids.values()), "submitted_by": "run_demo"})
@@ -74,13 +85,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--api", help="base URL of a running Cori API")
     ap.add_argument("--no-seed", action="store_true")
+    ap.add_argument("--pipeline", action="store_true", help="send the samples with InvoicePipeline output")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
 
-    actual = run_via_api(args.api, args.no_seed) if args.api else run_in_process(args.no_seed)
-    rows = compare_outcomes(load_expected(), actual)
+    mode = "pipeline" if args.pipeline else "upload"
+    actual = run_via_api(args.api, args.no_seed, mode) if args.api else run_in_process(args.no_seed, mode)
+    rows = compare_outcomes(load_expected(mode), actual)
 
     w = max(len(r["file"]) for r in rows)
     print(f"{'Invoice':<{w}}  {'Expected':<21} {'Actual':<21} OK   Reasons")

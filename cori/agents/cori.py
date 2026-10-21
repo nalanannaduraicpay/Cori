@@ -7,6 +7,9 @@ section only if:
   3. no anomaly flag has MEDIUM or HIGH severity.
 The content guardrail (instruction-like text aimed at AI systems) is reported
 as a HIGH validation-level reason and always blocks advancement.
+For invoices that arrive with InvoicePipeline output, the pipeline's Stage 4
+check results are added as reasons too (``cori.pipeline.adapter.pipeline_reasons``);
+a blocking one keeps the invoice in review.
 Otherwise it is NEEDS_REVIEW with every reason listed. The LLM only writes
 the human-readable summary of reasons; it never influences the decision.
 Cori never approves payment.
@@ -32,7 +35,8 @@ _SEV_ORDER = {Severity.HIGH: 0, Severity.MEDIUM: 1, Severity.LOW: 2, Severity.IN
 def route(extractions: list[ExtractorResult], consensus: ConsensusResult | None,
           validation: ValidationResult | None, anomaly: AnomalyResult | None,
           guardrail: CheckResult | None = None,
-          document_notes: list[str] | None = None) -> tuple[DecisionStatus, list[Reason]]:
+          document_notes: list[str] | None = None,
+          pipeline_reasons: list[Reason] | None = None) -> tuple[DecisionStatus, list[Reason]]:
     reasons: list[Reason] = []
 
     for note in document_notes or []:  # e.g. pages beyond the page limit; informational only
@@ -73,6 +77,8 @@ def route(extractions: list[ExtractorResult], consensus: ConsensusResult | None,
             if not c.passed:
                 reasons.append(Reason(code=c.code or c.name.upper(), source="validation",
                                       severity=c.severity, message=c.message))
+
+    reasons.extend(pipeline_reasons or [])
 
     if anomaly is not None:
         for f in anomaly.flags:

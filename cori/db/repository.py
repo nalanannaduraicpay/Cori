@@ -19,10 +19,11 @@ from cori.db.connection import connect, is_oracle, limit, vector_bind, vector_di
 _id_lock = threading.Lock()
 
 _DATE_COLS = {"invoice_date", "rate_date", "fx_rate_date"}
-_TS_COLS = {"created_at", "submitted_at", "finished_at", "updated_at", "started_at", "decided_at", "reviewed_at"}
+_TS_COLS = {"created_at", "submitted_at", "finished_at", "updated_at", "started_at", "decided_at", "reviewed_at",
+            "received_at"}
 _DEC_COLS = {"subtotal", "tax", "total", "total_usd", "amount", "unit_price", "quantity", "rate", "fx_rate_used"}
 _INT_COLS = {"invoice_id", "matter_id", "client_id", "minor_units", "invoice_count", "is_active",
-             "line_id", "account_id", "cnt"}
+             "line_id", "account_id", "cnt", "doc_id", "prep_key", "batch_key", "client_key", "extraction_id"}
 
 
 # ----------------------------------------------------------------------------
@@ -213,11 +214,12 @@ def _next_id(table: M.Table, id_logical: str, role: str = "agent") -> int:
     return int(row["cnt"])
 
 
-def register_pending_invoice(file_path: str, original_filename: str) -> int:
-    """Register an uploaded PDF as a PENDING invoice (demo upload flow)."""
+def register_pending_invoice(file_path: str, original_filename: str, source: str = "UPLOAD") -> int:
+    """Register an uploaded PDF as a PENDING invoice (demo upload flow).
+    ``source`` is UPLOAD, or PIPELINE when it came with InvoicePipeline output."""
     with _id_lock:
         new_id = max(_next_id(M.INVOICES, "invoice_id"), 900001)
-        _insert(M.INVOICES, {"invoice_id": new_id, "status": M.STATUS_PENDING, "source": "UPLOAD",
+        _insert(M.INVOICES, {"invoice_id": new_id, "status": M.STATUS_PENDING, "source": source,
                              "file_path": file_path, "original_filename": original_filename,
                              "created_at": now()})
     return new_id
@@ -501,6 +503,40 @@ def get_feedback(invoice_id: int) -> list[dict]:
     F = M.REVIEW_FEEDBACK
     return _fetchall(f"SELECT {F.select()} FROM {F} WHERE {F.invoice_id} = :id ORDER BY {F.reviewed_at}",
                      {"id": invoice_id})
+
+
+# ----------------------------------------------------------------------------
+# InvoicePipeline input
+# ----------------------------------------------------------------------------
+def insert_pipeline_input(*, invoice_id: int, doc_id: int, prep_key: int | None, batch_key: int | None,
+                          client_key: int | None, extraction_id: int | None, model_name: str | None,
+                          extraction_json: str, validation_status: str | None, checks: Any) -> None:
+    _insert(M.AGENT_PIPELINE_INPUTS, {
+        "invoice_id": invoice_id, "doc_id": doc_id, "prep_key": prep_key, "batch_key": batch_key,
+        "client_key": client_key, "extraction_id": extraction_id, "model_name": model_name,
+        "extraction_json": extraction_json, "validation_status": validation_status, "checks": to_json(checks),
+        "received_at": now(),
+    })
+
+
+def _pipeline_row(row: dict | None) -> dict | None:
+    if row:
+        row["checks"] = json.loads(row["checks"]) if row.get("checks") else []
+    return row
+
+
+def get_pipeline_input(invoice_id: int) -> dict | None:
+    P = M.AGENT_PIPELINE_INPUTS
+    return _pipeline_row(_fetchone(f"SELECT {P.select()} FROM {P} WHERE {P.invoice_id} = :id", {"id": invoice_id}))
+
+
+def find_pipeline_input(doc_id: int, extraction_id: int | None) -> dict | None:
+    """The earlier submission of the same pipeline document + extraction, if any."""
+    P = M.AGENT_PIPELINE_INPUTS
+    sql = f"SELECT {P.select('invoice_id', 'doc_id', 'extraction_id')} FROM {P} WHERE {P.doc_id} = :d AND "
+    if extraction_id is None:
+        return _fetchone(sql + f"{P.extraction_id} IS NULL", {"d": doc_id})
+    return _fetchone(sql + f"{P.extraction_id} = :e", {"d": doc_id, "e": extraction_id})
 
 
 def ping() -> bool:

@@ -61,6 +61,19 @@ class PdfConfig(BaseModel):
     max_pages: int = 5
 
 
+class PipelineConfig(BaseModel):
+    """Invoices that arrive with InvoicePipeline output (POST /invoices/from-pipeline)."""
+    enabled: bool = False
+    cross_check_extractor: str = "extractor_b"  # Cori's own second read of the same PDF
+    matter_number_field: str = "matter_number"  # custom_fields key; falls back to client_reference
+    client_number_field: str = "client_number"
+    block_on: list[str] = Field(default_factory=lambda: ["FAIL", "WARN"])  # Stage 4 results that block
+    # Stage 4 checks shown as notes only, because Cori runs a stricter version itself
+    # (line_item_sum compares lines to the tax-inclusive total) or they do not bear on
+    # approval (description_length is the GEX field limit).
+    advisory_checks: list[str] = Field(default_factory=lambda: ["line_item_sum", "description_length"])
+
+
 class Settings(BaseModel):
     base_currency: str = "USD"
     max_concurrent_invoices: int = 4
@@ -71,6 +84,7 @@ class Settings(BaseModel):
     embeddings: EmbeddingConfig = EmbeddingConfig()
     summary: SummaryConfig = SummaryConfig()
     pdf: PdfConfig = PdfConfig()
+    pipeline: PipelineConfig = PipelineConfig()
 
     # --- from environment ---
     @property
