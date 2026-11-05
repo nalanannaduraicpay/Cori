@@ -334,6 +334,49 @@
         }
       }
     },
+    "/invoices/{invoice_id}/verification": {
+      "get": {
+        "tags": [
+          "invoices"
+        ],
+        "summary": "GEX verification report: decision, the 7 checks, field results and flags",
+        "description": "The verification spec's JSON for a pipeline invoice with a GEX prep record. ``decision`` is\nAPPROVED or NEEDS_REVIEW; an APPROVED invoice has IAS status ADVANCED_TO_APPROVAL (a person still\napproves payment). 404 if the invoice was not verified.",
+        "operationId": "get_verification_invoices__invoice_id__verification_get",
+        "parameters": [
+          {
+            "name": "invoice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Invoice Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/invoices/{invoice_id}/audit": {
       "get": {
         "tags": [
@@ -684,6 +727,78 @@
         ],
         "title": "Body_upload_invoice_invoices_upload_post"
       },
+      "Checks": {
+        "properties": {
+          "readiness": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ],
+            "title": "Readiness"
+          },
+          "completeness": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ],
+            "title": "Completeness"
+          },
+          "pipeline_fidelity": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ],
+            "title": "Pipeline Fidelity"
+          },
+          "source_accuracy": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "not_available"
+            ],
+            "title": "Source Accuracy"
+          },
+          "internal_consistency": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ],
+            "title": "Internal Consistency"
+          },
+          "beneficiary_resolution": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ],
+            "title": "Beneficiary Resolution"
+          },
+          "duplicates_and_history": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ],
+            "title": "Duplicates And History"
+          }
+        },
+        "type": "object",
+        "required": [
+          "readiness",
+          "completeness",
+          "pipeline_fidelity",
+          "source_accuracy",
+          "internal_consistency",
+          "beneficiary_resolution",
+          "duplicates_and_history"
+        ],
+        "title": "Checks"
+      },
       "DecisionOut": {
         "properties": {
           "invoice_id": {
@@ -847,6 +962,17 @@
             "title": "Anomaly",
             "description": "Flags, baseline (base + native currency), similar invoices"
           },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "GEX verification report (pipeline invoices with a prep record); see GET .../verification"
+          },
           "feedback": {
             "items": {
               "additionalProperties": true,
@@ -961,6 +1087,94 @@
           "field_name"
         ],
         "title": "FieldCorrection"
+      },
+      "FieldResult": {
+        "properties": {
+          "field_name": {
+            "type": "string",
+            "title": "Field Name"
+          },
+          "extracted_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracted Value"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "mismatch",
+              "missing",
+              "unverified"
+            ],
+            "title": "Status"
+          },
+          "compared_against": {
+            "type": "string",
+            "title": "Compared Against",
+            "description": "json_response | invoice_batch_prep | source PDF | master record"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "field_name",
+          "status",
+          "compared_against"
+        ],
+        "title": "FieldResult"
+      },
+      "Flag": {
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Severity"
+          },
+          "check": {
+            "type": "string",
+            "title": "Check",
+            "description": "Which check raised it"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "Field, values compared, and their sources"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code",
+            "description": "Stable reason code (set by Cori's code checks; optional)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "severity",
+          "check",
+          "detail"
+        ],
+        "title": "Flag"
       },
       "FxOut": {
         "properties": {
@@ -1420,6 +1634,51 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerificationReport": {
+        "properties": {
+          "prep_key": {
+            "type": "string",
+            "title": "Prep Key"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "APPROVED",
+              "NEEDS_REVIEW"
+            ],
+            "title": "Decision"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/Checks"
+          },
+          "field_results": {
+            "items": {
+              "$ref": "#/components/schemas/FieldResult"
+            },
+            "type": "array",
+            "title": "Field Results"
+          },
+          "flags": {
+            "items": {
+              "$ref": "#/components/schemas/Flag"
+            },
+            "type": "array",
+            "title": "Flags"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prep_key",
+          "decision",
+          "summary",
+          "checks"
+        ],
+        "title": "VerificationReport"
       }
     }
   }

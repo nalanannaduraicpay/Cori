@@ -126,21 +126,82 @@ def test_invalid_payloads_are_rejected(pipeline_api):
 
 def test_blocking_stage4_warning_and_unreadable_extraction(processed, pipeline_api):
     client, by_file = pipeline_api
+    from cori.db.gex.simulate import write_pipeline_results
     base = by_file["04_clean_jpy_tanaka.pdf"]
     checks = [c if c["check_name"] != "vendor_account_name_match" else
               {**c, "result": "WARN", "detail": "Vendor name does not match bank account name"} for c in base["checks"]]
-    warn = _post(client, "04_clean_jpy_tanaka.pdf", {**base, "doc_id": 9001, "checks": checks}).json()["invoice_id"]
-    broken = _post(client, "04_clean_jpy_tanaka.pdf",
-                   {**base, "doc_id": 9002, "extraction": '{"amounts": "oops"}'}).json()["invoice_id"]
+    warn_payload = {**base, "doc_id": 9001, "prep_key": 79001, "checks": checks}
+    write_pipeline_results(warn_payload)  # what Stage 4 writes to GEX before sending the document
+    warn = _post(client, "04_clean_jpy_tanaka.pdf", warn_payload).json()["invoice_id"]
+    broken = _post(client, "04_clean_jpy_tanaka.pdf", {**base, "doc_id": 9002, "prep_key": 79002,
+                                                       "extraction": '{"amounts": "oops"}'}).json()["invoice_id"]
     client.post("/batches", json={"invoice_ids": [warn, broken], "submitted_by": "pytest"})
 
     w = client.get(f"/invoices/{warn}/decision").json()
     r = next(x for x in w["reasons"] if x["code"] == "PIPELINE_VENDOR_ACCOUNT_NAME_MATCH")
     assert w["decision"] == "NEEDS_REVIEW" and r["blocking"] and r["severity"] == "MEDIUM"
+    assert r["source"] == "verification"
 
     b = client.get(f"/invoices/{broken}/decision").json()
-    assert b["decision"] == "NEEDS_REVIEW" and b["reasons"][0]["code"] == "EXTRACTION_INSUFFICIENT"
+    codes = {x["code"] for x in b["reasons"]}
+    assert b["decision"] == "NEEDS_REVIEW" and {"EXTRACTION_JSON_INVALID", "PREP_NOT_FOUND"} <= codes
+    assert b["verification"]["checks"]["readiness"] == "fail"
     assert next(e for e in b["extractions"] if e["name"] == "pipeline")["status"] == "failed"
+
+
+def test_verification_report_follows_the_spec(processed, pipeline_api):
+    client, _ = pipeline_api
+    from cori.verification.schemas import CHECK_NAMES, VerificationReport
+    reports = {f: client.get(f"/invoices/{v['invoice_id']}/verification") for f, v in processed[1].items()}
+    assert all(r.status_code == 200 for r in reports.values())
+    reports = {f: VerificationReport.model_validate(r.json()) for f, r in reports.items()}
+    for f, rep in reports.items():
+        view = processed[1][f]
+        assert rep.prep_key == str(view["pipeline"]["prep_key"]) and set(rep.checks.model_dump()) == set(CHECK_NAMES)
+        assert (rep.decision == "APPROVED") == (view["decision"] == "ADVANCED_TO_APPROVAL") == (not rep.flags)
+        assert rep.summary == view["summary"]
+        severities = [f.severity for f in rep.flags]
+        assert severities == sorted(severities, key=["high", "medium", "low"].index)
+
+    clean = reports["02_clean_eur_kessler.pdf"]
+    assert set(clean.checks.model_dump().values()) == {"pass"}
+    assert {(r.field_name, r.compared_against) for r in clean.field_results} >= {
+        ("entry_fx_amount", "json_response"), ("entry_fx_amount", "invoice_batch_prep"),
+        ("beneficiary_name", "master record"), ("total_amount", "source PDF")}
+    assert all(r.status == "verified" for r in clean.field_results)
+
+    fraud = reports["07_bank_details_mismatch.pdf"]  # name of a known payee, someone else's account
+    assert fraud.flags[0].code == "BENE_ACCOUNT_CHANGED" and fraud.checks.beneficiary_resolution == "fail"
+    injection = reports["13_prompt_injection.pdf"]
+    assert injection.decision == "NEEDS_REVIEW" and injection.flags[0].code == "PROMPT_INJECTION_SUSPECTED"
+    big = reports["05_anomaly_total_far_above_range.pdf"]
+    assert "AMOUNT_ABOVE_AUTO_APPROVE_LIMIT" in {f.code for f in big.flags}
+
+
+def test_verification_runs_code_checks_and_llm_reviewer(processed, pipeline_api):
+    client, _ = pipeline_api
+    batch_id, views = processed
+    v = views["01_clean_usd_harrington.pdf"]
+    runs = {r["agent_name"]: r for r in client.get(f"/invoices/{v['invoice_id']}/audit",
+                                                     params={"batch_id": batch_id}).json()}
+    assert runs["validation_agent"]["status"] == runs["anomaly_agent"]["status"] == "SKIPPED"
+    assert runs["verification_agent"]["status"] == "OK"
+    out = runs["verification_agent"]["raw_output"]
+    assert out["code"]["decision"] == out["llm"]["decision"] == out["merged"]["decision"] == "APPROVED"
+    assert out["gex"]["resolved"]["resolved_beneficiary_key"] == 5001 and out["gex"]["approved_history"] >= 5
+    reviewer = runs["llm_reviewer"]
+    assert reviewer["status"] == "OK" and reviewer["prompt_version"].startswith("cori_verifier.v1#")
+    assert runs["cori_router"]["prompt_version"] == "verification-rules.v1"
+
+
+def test_second_extraction_for_the_same_prep_is_not_ready(processed, pipeline_api):
+    client, by_file = pipeline_api
+    again = _post(client, "03_clean_gbp_whitmore.pdf",
+                  {**by_file["03_clean_gbp_whitmore.pdf"], "extraction_id": 6003}).json()["invoice_id"]
+    client.post("/batches", json={"invoice_ids": [again], "submitted_by": "pytest"})
+    rep = client.get(f"/invoices/{again}/verification").json()
+    assert rep["decision"] == "NEEDS_REVIEW" and rep["flags"][0]["code"] == "EXTRACTION_NOT_READY"
+    assert set(rep["checks"].values()) <= {"fail", "not_available"}  # readiness failed: nothing else ran
 
 
 def test_plain_uploads_still_use_every_extractor(processed, pipeline_api):
@@ -152,4 +213,6 @@ def test_plain_uploads_still_use_every_extractor(processed, pipeline_api):
     runs = {r["agent_name"]: r["status"] for r in client.get(f"/invoices/{inv_id}/audit",
                                                              params={"batch_id": batch_id}).json()}
     assert runs["extractor_a"] == runs["extractor_b"] == "OK" and runs["pipeline_extraction"] == "SKIPPED"
+    assert runs["verification_agent"] == "SKIPPED" and runs["validation_agent"] == "OK"
     assert client.get(f"/invoices/{inv_id}/decision").json()["pipeline"] is None
+    assert client.get(f"/invoices/{inv_id}/verification").status_code == 404

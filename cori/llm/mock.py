@@ -171,6 +171,7 @@ def text_from_pdf_words(path: str, max_pages: int = 5) -> str:
 
 
 _DOC_RE = re.compile(r"<invoice_document>(.*)</invoice_document>", re.DOTALL)
+_BUNDLE_RE = re.compile(r"<verification_data>\n(.*)\n</verification_data>", re.DOTALL)
 
 
 class MockProvider(LLMProvider):
@@ -182,6 +183,8 @@ class MockProvider(LLMProvider):
         self.model_name = f"mock-parser-{strategy}"
 
     def extract_structured(self, system, user_text, schema, images=None, source_path=None):
+        if schema.__name__ == "VerificationReport":
+            return self._review(user_text)
         if schema is not ExtractedInvoice:
             raise SchemaValidationError(f"mock provider cannot produce {schema.__name__}")
         if self.strategy == "A":
@@ -197,6 +200,19 @@ class MockProvider(LLMProvider):
         if not parsed.total_amount and not parsed.invoice_number:
             raise SchemaValidationError("could not locate invoice fields", raw_text=text[:500])
         return parsed, json.dumps(parsed.model_dump(mode="json"))
+
+    def _review(self, user_text: str):
+        """Stand-in for the LLM reviewer: re-runs Cori's code checks on the bundle it was sent,
+        so offline runs exercise the reviewer path and the merge without changing outcomes."""
+        from cori.config import get_settings
+        from cori.verification.checks import run_checks
+        from cori.verification.schemas import VerificationBundle
+
+        m = _BUNDLE_RE.search(user_text)
+        if not m:
+            raise SchemaValidationError("no <verification_data> in the reviewer message", raw_text=user_text[:500])
+        report = run_checks(VerificationBundle.model_validate_json(m.group(1)), get_settings())
+        return report, report.model_dump_json()
 
     def complete(self, system, user):
         raise ProviderUnavailable("mock provider does not generate prose; template summary is used")

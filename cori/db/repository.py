@@ -530,6 +530,13 @@ def get_pipeline_input(invoice_id: int) -> dict | None:
     return _pipeline_row(_fetchone(f"SELECT {P.select()} FROM {P} WHERE {P.invoice_id} = :id", {"id": invoice_id}))
 
 
+def find_pipeline_inputs_by_prep(prep_key: int) -> list[dict]:
+    """Every pipeline submission for one GEX prep record (verification expects exactly one)."""
+    P = M.AGENT_PIPELINE_INPUTS
+    return [_pipeline_row(r) for r in _fetchall(f"SELECT {P.select()} FROM {P} WHERE {P.prep_key} = :p "
+                                                 f"ORDER BY {P.invoice_id}", {"p": prep_key})]
+
+
 def find_pipeline_input(doc_id: int, extraction_id: int | None) -> dict | None:
     """The earlier submission of the same pipeline document + extraction, if any."""
     P = M.AGENT_PIPELINE_INPUTS

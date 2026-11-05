@@ -10,6 +10,9 @@ as a HIGH validation-level reason and always blocks advancement.
 For invoices that arrive with InvoicePipeline output, the pipeline's Stage 4
 check results are added as reasons too (``cori.pipeline.adapter.pipeline_reasons``);
 a blocking one keeps the invoice in review.
+Pipeline invoices with a GEX prep record are routed by ``route_verified``
+instead: the verification report (code checks + LLM reviewer) must say
+APPROVED, and every one of its flags blocks.
 Otherwise it is NEEDS_REVIEW with every reason listed. The LLM only writes
 the human-readable summary of reasons; it never influences the decision.
 Cori never approves payment.
@@ -26,6 +29,7 @@ from cori.models.schemas import (
     ValidationResult,
 )
 from cori.prompts.registry import load_prompt
+from cori.verification.schemas import VerificationReport
 
 log = logging.getLogger(__name__)
 SUMMARY_PROMPT = "cori_summary.v1"
@@ -95,6 +99,47 @@ def route(extractions: list[ExtractorResult], consensus: ConsensusResult | None,
     return (DecisionStatus.ADVANCED_TO_APPROVAL if advance else DecisionStatus.NEEDS_REVIEW), reasons
 
 
+_FLAG_SEVERITY = {"high": Severity.HIGH, "medium": Severity.MEDIUM, "low": Severity.LOW}
+
+
+def route_verified(report: VerificationReport, guardrail: CheckResult | None = None,
+                   document_notes: list[str] | None = None,
+                   pipeline_notes: list[Reason] | None = None) -> tuple[DecisionStatus, list[Reason]]:
+    """Routing for an invoice decided by GEX verification: every flag blocks (the spec
+    approves only when nothing is flagged), and the report must say APPROVED. Blocking
+    Stage 4 results are already flags in the report; only its advisory notes are added."""
+    reasons = [Reason(code="DOCUMENT_NOTE", source="extraction", severity=Severity.LOW, message=n, blocking=False)
+               for n in document_notes or []]
+    reasons += [r for r in pipeline_notes or [] if not r.blocking]
+    reasons += [Reason(code=f.code or f.check.upper(), source="verification", severity=_FLAG_SEVERITY[f.severity],
+                       message=f.detail) for f in report.flags]
+    if guardrail is not None and not guardrail.passed and not any(r.code == guardrail.code for r in reasons):
+        reasons.append(Reason(code=guardrail.code or "CONTENT_GUARDRAIL", source="guardrail",
+                              severity=guardrail.severity, message=guardrail.message))
+    advance = report.decision == "APPROVED" and not any(r.blocking for r in reasons)
+    # stable sort: within a severity the report's order holds, so its main reason stays first
+    reasons.sort(key=lambda r: (not r.blocking, _SEV_ORDER[r.severity]))
+    return (DecisionStatus.ADVANCED_TO_APPROVAL if advance else DecisionStatus.NEEDS_REVIEW), reasons
+
+
+def verification_summary_facts(decision: DecisionStatus, reasons: list[Reason], report: VerificationReport,
+                               consensus: ConsensusResult | None, context: dict) -> dict:
+    agreed = consensus.agreed if consensus else None
+    return {
+        "decision": decision.value,
+        "verification": report.checks.model_dump(),
+        "llm_reviewer": context.get("llm_reviewer"),
+        "vendor": context.get("beneficiary") or (agreed.vendor_name if agreed else None),
+        "invoice_number": agreed.invoice_number if agreed else None,
+        "total": format_amount(agreed.total_amount, agreed.currency)
+        if agreed and agreed.total_amount is not None else None,
+        "total_base": context.get("total_base"),
+        "prior_invoices": context.get("prior_invoices"),
+        "reasons": [{"code": r.code, "severity": r.severity.value, "blocking": r.blocking, "message": r.message}
+                    for r in reasons],
+    }
+
+
 def summary_facts(decision: DecisionStatus, reasons: list[Reason], consensus: ConsensusResult | None,
                   validation: ValidationResult | None, anomaly: AnomalyResult | None) -> dict:
     agreed = consensus.agreed if consensus else None
@@ -133,6 +178,15 @@ def _cover_approval(agreed) -> str | None:
 def template_summary(facts: dict) -> str:
     blocking = [r for r in facts["reasons"] if r["blocking"]]
     notes = [r for r in facts["reasons"] if not r["blocking"]]
+    if facts["decision"] == DecisionStatus.ADVANCED_TO_APPROVAL.value and "verification" in facts:
+        reviewer = " and the LLM reviewer agreed" if facts.get("llm_reviewer") else ""
+        s = (f"Advanced: all 7 GEX verification checks passed{reviewer} for {facts['vendor']} invoice "
+             f"{facts['invoice_number']} ({facts['total']}")
+        s += f", {facts['total_base']})" if facts.get("total_base") not in (None, facts["total"]) else ")"
+        s += f"; {facts['prior_invoices']} earlier approved invoices from this beneficiary for this client."
+        if notes:
+            s += " Note: " + " ".join(r["message"] for r in notes)
+        return s
     if facts["decision"] == DecisionStatus.ADVANCED_TO_APPROVAL.value:
         level = facts.get("baseline_level")
         where = f"matter {facts['matter_number']}" if level == "matter" else f"the {level}-level baseline"

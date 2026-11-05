@@ -143,7 +143,7 @@ def decision_view(invoice_id: int) -> dict | None:
     anomaly = detail.get("anomaly") or {}
     consensus = d.get("consensus") or {}
     agreed = consensus.get("agreed") or {}
-    ccy = (validation.get("currency") or {}).get("currency")
+    ccy = (validation.get("currency") or {}).get("currency") or agreed.get("currency")
     base = (anomaly.get("baseline") or {}).get("base_currency", get_settings().base_currency)
     baseline = anomaly.get("baseline")
     if baseline:
@@ -179,9 +179,16 @@ def decision_view(invoice_id: int) -> dict | None:
                     "similar_invoices": [{**s, "total": money(s.get("total"), s.get("currency")),
                                           "total_base": money(s.get("total_base"), base)}
                                          for s in anomaly.get("similar_invoices", [])]},
+        "verification": detail.get("verification"),
         "feedback": repo.get_feedback(invoice_id),
     })
     return view
+
+
+def verification_report(invoice_id: int) -> dict | None:
+    """The latest GEX verification report for an invoice, or None."""
+    d = repo.get_latest_decision(invoice_id)
+    return ((d or {}).get("detail") or {}).get("verification")
 
 
 def record_feedback(invoice_id: int, reviewer: str, corrections: list[dict], cleared_flags: list[str]) -> list[str]:

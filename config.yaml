@@ -74,3 +74,19 @@ pipeline:                   # invoices sent with InvoicePipeline output (POST /i
   advisory_checks:                     # Stage 4 checks shown as notes only
     - line_item_sum                    # compares lines to the tax-inclusive total; Cori checks subtotal + tax itself
     - description_length               # GEX description field limit; not an approval question
+
+gex:                        # read-only GEX access for verification (role "gex": GEX_DB_* in .env)
+  owner: ""                 # schema prefix in production: GEX. Empty = dev simulation in Cori's schema
+  unresolved_bene_keys: [294105, 270137]   # GEX "not found" beneficiary keys
+
+verification:               # pipeline invoices with a prep_key: the 7 GEX checks + LLM reviewer
+  enabled: true             # replaces validation + anomaly for those invoices
+  auto_approve_max_amount: 50000           # in base_currency
+  min_prior_invoices: 5                    # approved invoices for this client + beneficiary
+  history_requires_batch_approved: true    # history = entered (INVOICE_KEY set) and batch approved
+  optional_fields: [entry_usd_amount, entry_usd_account_key]   # ai_field_mapping fields not always present
+  llm_reviewer:             # second, independent opinion; can only add flags
+    enabled: true
+    provider: default
+    model: default
+    prompt: cori_verifier.v1

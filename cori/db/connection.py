@@ -4,6 +4,8 @@
   - ``admin`` role = schema owner (migrations, seeding)
   - ``agent`` role = least-privilege user used by Cori at runtime; its session
     sets CURRENT_SCHEMA to the owner so unqualified table names resolve.
+  - ``gex`` role = read-only login to the GEX tables (GEX_DB_USER); without
+    one it behaves like ``agent`` (dev simulation in Cori's own schema)
 * ``sqlite`` (dev/test fallback only): same schema and named-bind SQL;
   ``VECTOR_DISTANCE`` is registered as a Python function. Roles are not
   enforced in SQLite.
@@ -45,18 +47,23 @@ def _oracle_pool(role: str):
     with _lock:
         if role in _pools:
             return _pools[role]
+        dsn = os.environ["ORACLE_DSN"]
+        gex_user = role == "gex" and os.environ.get("GEX_DB_USER", "").strip()
         if role == "admin":
             user, pwd = os.environ["ORACLE_ADMIN_USER"], os.environ["ORACLE_ADMIN_PASSWORD"]
-        else:
+        elif gex_user:  # read-only GEX login; tables are qualified with config gex.owner
+            user, pwd = os.environ["GEX_DB_USER"], os.environ["GEX_DB_PASSWORD"]
+            dsn = os.environ.get("GEX_DB_DSN", "").strip() or dsn
+        else:  # agent, or gex without its own login (dev simulation in Cori's schema)
             user, pwd = os.environ["ORACLE_AGENT_USER"], os.environ["ORACLE_AGENT_PASSWORD"]
         owner = os.environ.get("ORACLE_ADMIN_USER", "CORI_OWNER").upper()
 
         def init_session(conn, _requested_tag):
-            if role != "admin":
+            if role != "admin" and not gex_user:
                 with conn.cursor() as cur:
                     cur.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {owner}")
 
-        pool = oracledb.create_pool(user=user, password=pwd, dsn=os.environ["ORACLE_DSN"],
+        pool = oracledb.create_pool(user=user, password=pwd, dsn=dsn,
                                     min=1, max=max(4, get_settings().max_concurrent_invoices * 3),
                                     increment=1, session_callback=init_session)
         _pools[role] = pool

@@ -9,6 +9,7 @@ from cori.models.schemas import (
 )
 from cori.pdf import DocumentContent
 from cori.pipeline.schemas import PipelineInput
+from cori.verification.schemas import VerificationReport
 
 
 class InvoiceState(TypedDict, total=False):
@@ -21,6 +22,8 @@ class InvoiceState(TypedDict, total=False):
     consensus: Optional[ConsensusResult]
     validation: Optional[ValidationResult]
     anomaly: Optional[AnomalyResult]
+    verification: Optional[VerificationReport]  # GEX verification (pipeline invoices with a prep record)
+    verification_context: dict[str, Any]  # facts for the summary (beneficiary, prior invoices, base total)
     decision: Optional[DecisionStatus]
     reasons: list[Reason]
     summary: str

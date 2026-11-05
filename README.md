@@ -22,6 +22,8 @@ Verified on 2026-10-13, Windows 11, Python 3.12, **Oracle AI Database 26ai Free 
 | Re-check after the OCR / real-invoice change (2026-10-15, SQLite, mock) | `pytest`: 210 passed, 22 skipped. `run_demo.py`: **14/14** |
 | InvoicePipeline input (2026-10-20, SQLite, mock): `pytest` | 255 passed, 22 skipped |
 | `run_demo.py --pipeline`, in-process and `--api` (HTTP, `POST /invoices/from-pipeline`) | **14/14** each; upload path still **14/14** |
+| GEX verification (2026-11-02, SQLite, mock LLM): `pytest` | 293 passed, 22 skipped |
+| `run_demo.py --pipeline` with GEX verification (in-process) / upload path | **14/14** / **14/14** |
 | Live LLM extraction (Azure OpenAI / Anthropic) and Document Intelligence OCR | **Not run.** No API keys were available, so every run above used the deterministic `mock` provider (see [Known limitations](#known-limitations)). |
 | `docker compose up` / GitHub Codespaces dev container | **Not run yet.** Docker is not installed on the build machine. The demo ran on a native Oracle 26ai Free install instead. |
 
@@ -173,6 +175,8 @@ InvoicePipeline already extracts invoice fields with AI (its Stage 3) and checks
 When Cori processes it, the pipeline's extraction counts as one source, and **one** of Cori's own extractors (`pipeline.cross_check_extractor`, default `extractor_b`) reads the same PDF as the second. The usual rules then apply unchanged: both reads must agree on every critical field, and validation and anomaly checks run against IAS data. The pipeline's Stage 4 FAIL and WARN results become `PIPELINE_*` reasons that block advancement. The exception is the advisory checks (`line_item_sum`, `description_length`), which only add notes.
 
 Fields the pipeline does not send (subtotal, tax, vendor ID, due date) come from Cori's read and are not counted as disagreements. The matter number comes from `custom_fields.matter_number`, or else `client_reference`.
+
+**GEX verification.** If the payload has a `prep_key`, Cori also reads what the pipeline wrote to GEX (read-only): the buffer rows, the resolver's beneficiary, address and account keys, the prep record, and the master data. It runs seven checks (readiness, completeness, pipeline fidelity, source accuracy, internal consistency, beneficiary resolution, duplicates and history), and an LLM reviewer checks the same data independently. The invoice is approved only if both approve, nothing is flagged, the amount is at most 50,000 USD, and the beneficiary has at least 5 approved invoices with the client. The report is at `GET /invoices/{id}/verification`. Details, the GEX name mapping, and open items: [`docs/gex_verification.md`](docs/gex_verification.md).
 
 Full contract, field mapping, reason codes, a C# example and known gaps: [`docs/pipeline_integration.md`](docs/pipeline_integration.md). Writing the agreed fields back into the invoice entry is the next phase; the pipeline keys it needs are stored in `AGENT_PIPELINE_INPUTS`.
 
@@ -370,10 +374,12 @@ cori/
   consensus/   normalize.py, compare.py
   currency/    parsing.py, fx.py, reference.py
   db/          connection.py, repository.py, mapping.py, migrate.py, seed.py, migrations/{oracle,sqlite}/
+               gex/ (read-only GEX queries + name mapping; simulate.py = dev stand-in for the pipeline's GEX writes)
   llm/         provider.py (Azure OpenAI / Anthropic / embeddings), mock.py (offline stand-in)
   ocr/         azure_di.py (Azure AI Document Intelligence layout OCR)
   pdf.py       text layer / OCR selection, page rendering, image -> PDF
   pipeline/    schemas.py (InvoicePipeline payload), adapter.py (Stage 3 JSON -> extraction, Stage 4 -> reasons)
+  verification/ the 7 GEX checks (checks.py, banking.py), gather.py (bundle), reviewer.py (LLM reviewer + merge)
   prompts/     versioned prompt files + registry.py
   api/         main.py, routes.py, static/ (demo UI, plain HTML + JS)
   models/      schemas.py (Pydantic v2)
@@ -384,7 +390,7 @@ cori/
 scripts/       run_demo.py, setup_demo.py, migrate.py, export_openapi.py, eval_extraction.py
 samples/real/  your real invoices + .expected.json for eval_extraction.py (git-ignored)
 tests/         unit, integration, guardrail, Oracle (opt-in), live LLM / OCR (key-gated)
-docs/          csharp_integration.md, pipeline_integration.md, openapi.json
+docs/          csharp_integration.md, pipeline_integration.md, gex_verification.md, openapi.json
 ```
 
 ---

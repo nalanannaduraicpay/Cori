@@ -6,6 +6,8 @@ InvoicePipeline already extracts invoice fields with AI (Stage 3) and runs inter
 
 Not built yet: writing the agreed fields back into the invoice entry (`invoice_batch_prep`). Cori already stores the pipeline keys that step will need (`doc_id`, `prep_key`, `batch_key`, `client_key`).
 
+**Invoices with a `prep_key` are verified against GEX.** Cori reads the buffer rows, resolver keys, prep record and master data the pipeline wrote, runs the seven verification checks, and has an LLM reviewer check the same data. That decides the invoice instead of the validation and anomaly steps below. See [`gex_verification.md`](gex_verification.md). Everything in this guide about the payload, the field mapping and the consensus with `extractor_b` still applies.
+
 ## The flow
 
 ```
@@ -86,7 +88,7 @@ Example (from the demo fixtures, trimmed to one line item and two checks):
 | `413` / `415` | File too large, or not a PDF/image. |
 | `422` | The payload is not valid JSON, `doc_id` is missing, `extraction` is not a JSON object, or a check `result` is not one of the four values. |
 
-A payload whose `extraction` is a valid JSON object but does not match the Stage 3 schema (for example `"amounts": "oops"`) is **accepted**. It then goes to review with `EXTRACTION_INSUFFICIENT`, and the audit trail shows why the pipeline extraction could not be read. This keeps the document visible to a person instead of dropping it.
+A payload whose `extraction` is a valid JSON object but does not match the Stage 3 schema (for example `"amounts": "oops"`) is **accepted**. It then goes to review with `EXTRACTION_INSUFFICIENT`, or `EXTRACTION_JSON_INVALID` when it has a `prep_key`, and the audit trail shows why the pipeline extraction could not be read. This keeps the document visible to a person instead of dropping it.
 
 ## How Cori maps the fields
 
@@ -105,6 +107,8 @@ The pipeline's Stage 3 JSON is converted to Cori's extraction schema in `cori/pi
 Fields the pipeline does not supply come from Cori's own read and are **not** counted as disagreements. Critical fields are always compared between both reads. `vendor_address`, `description`, `client_reference_label` and `extraction_notes` are kept in the audit trail. `extraction_notes`, if present, becomes a `PIPELINE_NOTE` note on the decision.
 
 ## How Cori decides
+
+This section describes pipeline invoices **without** a `prep_key`. Those with one are decided by GEX verification ([`gex_verification.md`](gex_verification.md)); for them, steps 2 and 3 below are replaced. Their blocking Stage 4 results become flags under `internal_consistency`, and their advisory ones stay as notes.
 
 For a pipeline invoice, the per-invoice graph runs the `pipeline_extraction` node plus **one** of Cori's extractors, `pipeline.cross_check_extractor` (default `extractor_b`, the OCR + text model). The vision extractor is skipped, and no page images are rendered. Everything after that is Cori's normal process:
 

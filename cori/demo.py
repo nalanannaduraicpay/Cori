@@ -15,11 +15,22 @@ log = logging.getLogger(__name__)
 SAMPLES_DIR = ROOT / "sample_invoices"
 _UPLOAD_NAME = re.compile(r"^[0-9a-f]{12}_[A-Za-z0-9._-]+\.pdf$")
 MODES = ("upload", "pipeline")
-# Where sending the samples with InvoicePipeline output changes the expected reasons.
-# 09: Stage 3 must return an ISO code, so it reports USD for a bare "$"; Cori's own read
-# sees only "$", so the cross-check also flags the guess as a critical currency disagreement.
+# Where sending the samples with InvoicePipeline output changes the expected outcome. Every
+# sample has a GEX prep record, so GEX verification decides it (cori/verification):
+# 06/07/09/14: the same problems, reported by the verification checks under their own codes.
+#   09: Stage 3 must return an ISO code, so it reports USD for a bare "$"; Cori's read of the
+#   PDF sees only "$", so source accuracy flags the guess.
+# 11: the beneficiary has never billed this client: the spec's first-invoice flag.
+# 12: rate per timekeeper is not one of the verification checks (GEX prep has no line items),
+#   and the total is in the normal range, so it is approved.
 PIPELINE_EXPECTED_OVERRIDES = {
-    "09_ambiguous_dollar_symbol.pdf": {"expected_reasons": ["CONSENSUS_CRITICAL_DISAGREEMENT", "CURRENCY_AMBIGUOUS"]},
+    "06_duplicate_of_historical.pdf": {"expected_reasons": ["DUPLICATE_INVOICE"]},
+    "07_bank_details_mismatch.pdf": {"expected_reasons": ["BENE_ACCOUNT_CHANGED", "ACCOUNT_UNRESOLVED"]},
+    "09_ambiguous_dollar_symbol.pdf": {"expected_reasons": ["SOURCE_MISMATCH"]},
+    "11_cold_start_new_matter.pdf": {"expected_decision": "NEEDS_REVIEW",
+                                     "expected_reasons": ["FIRST_INVOICE_FOR_BENEFICIARY"]},
+    "12_rate_spike_timekeeper.pdf": {"expected_decision": "ADVANCED_TO_APPROVAL", "expected_reasons": []},
+    "14_low_quality_skewed_scan.pdf": {"expected_reasons": ["SOURCE_UNREADABLE"]},
 }
 
 
@@ -50,14 +61,26 @@ def register_samples(expected: list[dict], mode: str = "upload") -> dict[str, in
             for e in expected}
 
 
+def simulate_gex_writes() -> dict[str, dict | None]:
+    """What InvoicePipeline Stage 4 writes to GEX for each sample before it is sent
+    to Cori (buffer rows, resolver keys, prep write-back), in the simulated tables."""
+    from cori.db.gex.simulate import write_pipeline_results
+    from cori.samples.pipeline_payloads import payloads
+    return {f: write_pipeline_results(p, f) for f, p in payloads().items()}
+
+
 def setup(register: bool = True, mode: str = "upload") -> dict:
-    """Reset DB, seed history, regenerate sample PDFs, register them as PENDING."""
+    """Reset DB, seed history and the simulated GEX tables, regenerate sample PDFs,
+    register them as PENDING."""
+    from cori.db.gex.simulate import seed_gex
     migrate(reset=True)
     _clear_uploads()
     stats = seed()
+    gex = seed_gex()
+    gex["resolver"] = {f: (r or {}).get("decision") for f, r in simulate_gex_writes().items()}
     expected = generate(SAMPLES_DIR)
     registered = register_samples(expected, mode) if register else {}
-    return {"seed": stats, "samples": len(expected), "mode": mode, "registered": registered}
+    return {"seed": stats, "gex": gex, "samples": len(expected), "mode": mode, "registered": registered}
 
 
 def load_expected(mode: str = "upload") -> list[dict]:

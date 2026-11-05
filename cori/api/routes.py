@@ -14,6 +14,7 @@ from cori.db import mapping as M
 from cori.db import repository as repo
 from cori.pdf import image_kind
 from cori.pipeline.schemas import PipelineSubmission, loads_exact
+from cori.verification.schemas import VerificationReport
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -129,6 +130,8 @@ class DecisionOut(BaseModel):
         None, description="InvoicePipeline keys (doc_id, prep_key, ...), Stage 4 validation_status and checks")
     validation_checks: list[dict[str, Any]] = Field(default_factory=list)
     anomaly: dict[str, Any] | None = Field(None, description="Flags, baseline (base + native currency), similar invoices")
+    verification: VerificationReport | None = Field(
+        None, description="GEX verification report (pipeline invoices with a prep record); see GET .../verification")
     feedback: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -259,6 +262,21 @@ def get_decision(invoice_id: int):
     if view is None:
         raise HTTPException(404, "invoice not found")
     return view
+
+
+@router.get("/invoices/{invoice_id}/verification", response_model=VerificationReport, tags=["invoices"],
+            summary="GEX verification report: decision, the 7 checks, field results and flags")
+def get_verification(invoice_id: int):
+    """The verification spec's JSON for a pipeline invoice with a GEX prep record. ``decision`` is
+    APPROVED or NEEDS_REVIEW; an APPROVED invoice has IAS status ADVANCED_TO_APPROVAL (a person still
+    approves payment). 404 if the invoice was not verified."""
+    if repo.get_invoice(invoice_id) is None:
+        raise HTTPException(404, "invoice not found")
+    report = service.verification_report(invoice_id)
+    if report is None:
+        raise HTTPException(404, "no verification report: not a pipeline invoice with a prep record, "
+                                 "or not processed yet")
+    return report
 
 
 @router.get("/invoices/{invoice_id}/audit", tags=["invoices"], summary="Full AGENT_RUNS audit trail")

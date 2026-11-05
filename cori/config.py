@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -74,6 +75,32 @@ class PipelineConfig(BaseModel):
     advisory_checks: list[str] = Field(default_factory=lambda: ["line_item_sum", "description_length"])
 
 
+class GexConfig(BaseModel):
+    """Read-only access to the GEX tables the pipeline writes (cori/db/gex)."""
+    owner: str = ""  # schema prefix, e.g. GEX; empty = unqualified (dev simulation in Cori's schema)
+    # Beneficiary keys GEX uses for "not found" (294105 not found AI bene, 270137 infrrd not found vendor)
+    unresolved_bene_keys: list[int] = Field(default_factory=lambda: [294105, 270137])
+
+
+class LlmReviewerConfig(BaseModel):
+    enabled: bool = True
+    provider: str = "default"
+    model: str = "default"
+    prompt: str = "cori_verifier.v1"
+
+
+class VerificationConfig(BaseModel):
+    """GEX verification of pipeline invoices (cori/verification). Rounding tolerance and
+    invoice age come from ``validation``, deviation thresholds from ``anomaly``."""
+    enabled: bool = False
+    auto_approve_max_amount: Decimal = Decimal("50000")  # in base_currency
+    min_prior_invoices: int = 5  # approved invoices for this client + beneficiary
+    history_requires_batch_approved: bool = True
+    # ai_field_mapping fields that are not required on every invoice
+    optional_fields: list[str] = Field(default_factory=lambda: ["entry_usd_amount", "entry_usd_account_key"])
+    llm_reviewer: LlmReviewerConfig = LlmReviewerConfig()
+
+
 class Settings(BaseModel):
     base_currency: str = "USD"
     max_concurrent_invoices: int = 4
@@ -85,6 +112,8 @@ class Settings(BaseModel):
     summary: SummaryConfig = SummaryConfig()
     pdf: PdfConfig = PdfConfig()
     pipeline: PipelineConfig = PipelineConfig()
+    gex: GexConfig = GexConfig()
+    verification: VerificationConfig = VerificationConfig()
 
     # --- from environment ---
     @property

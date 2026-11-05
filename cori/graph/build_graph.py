@@ -6,11 +6,16 @@ Batch graph (Cori supervisor):
 
 Per-invoice subgraph:
     START -> load_document -> extractor_a | extractor_b | extractor_c | pipeline_extraction (parallel)
-          -> content_guardrail -> consensus -> validation -> anomaly -> decide -> END
+          -> content_guardrail -> consensus -> validation -> anomaly -> verification -> decide -> END
 
 An invoice sent with InvoicePipeline output runs ``pipeline_extraction`` plus
 only the configured cross-check extractor; the other extractors skip
 themselves. Any other invoice runs the extractors and skips the pipeline node.
+
+A pipeline invoice with a GEX prep record (``prep_key``) is decided by
+``verification`` instead (when enabled): the 7 GEX checks in code plus the
+LLM reviewer. ``validation`` and ``anomaly`` skip themselves for it, because
+they check Cori's own vendor tables rather than GEX master data.
 
 Every node writes an AGENT_RUNS row (agent, model, prompt version, output)
 so any decision can be reconstructed.
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import functools
 import logging
+from pathlib import Path
 from typing import Callable
 
 from langgraph.graph import END, START, StateGraph
@@ -31,6 +37,7 @@ from cori.agents.extractors import run_extractor
 from cori.agents.injection import injection_check
 from cori.config import Settings, get_settings
 from cori.consensus.compare import compare
+from cori.currency.parsing import format_amount
 from cori.db import mapping as M
 from cori.db import repository as repo
 from cori.graph.state import BatchState, InvoiceState
@@ -38,6 +45,10 @@ from cori.models.schemas import DecisionStatus, Reason, Severity
 from cori.pdf import load_document
 from cori.pipeline.adapter import pipeline_extractor_result, pipeline_reasons
 from cori.pipeline.schemas import PipelineInput
+from cori.verification import reviewer as verification_reviewer
+from cori.verification.checks import base_amount, run_checks
+from cori.verification.gather import build_bundle
+from cori.verification.schemas import VerificationReport
 
 log = logging.getLogger(__name__)
 DETERMINISTIC = "deterministic-python"
@@ -77,6 +88,11 @@ def build_invoice_graph(settings: Settings):
     def runs(name: str, pipeline: PipelineInput | None) -> bool:
         """Pipeline invoices get one Cori read (the cross-check); others get every extractor."""
         return pipeline is None or name == pcfg.cross_check_extractor
+
+    def verifies(state: InvoiceState) -> bool:
+        """Pipeline invoices with a GEX prep record are decided by GEX verification."""
+        pipeline = state.get("pipeline")
+        return settings.verification.enabled and pipeline is not None and pipeline.prep_key is not None
 
     @audited("document_loader")
     def load(state: InvoiceState) -> dict:
@@ -142,6 +158,9 @@ def build_invoice_graph(settings: Settings):
 
     @audited("validation_agent")
     def validation(state: InvoiceState) -> dict:
+        if verifies(state):
+            return {"validation": None, "_audit": {"output": {"skipped": "decided by GEX verification"},
+                                                   "status": "SKIPPED"}}
         cons = state.get("consensus")
         if not cons or not cons.agreed:
             return {"validation": None, "_audit": {"output": {"skipped": "no agreed record"}, "status": "SKIPPED"}}
@@ -151,11 +170,53 @@ def build_invoice_graph(settings: Settings):
 
     @audited("anomaly_agent")
     def anomaly(state: InvoiceState) -> dict:
+        if verifies(state):
+            return {"anomaly": None, "_audit": {"output": {"skipped": "decided by GEX verification"},
+                                                "status": "SKIPPED"}}
         cons, val = state.get("consensus"), state.get("validation")
         if not cons or not cons.agreed or val is None:
             return {"anomaly": None, "_audit": {"output": {"skipped": "no agreed record"}, "status": "SKIPPED"}}
         res = anomaly_agent.run_anomaly(state["invoice_id"], cons.agreed, val, settings)
         return {"anomaly": res, "_audit": {"output": res.model_dump(mode="json")}}
+
+    @audited("verification_agent")
+    def verification(state: InvoiceState) -> dict:
+        if not verifies(state):
+            return {"verification": None, "_audit": {"output": {"skipped": "no GEX prep record"},
+                                                     "status": "SKIPPED"}}
+        doc, pipeline = state.get("document"), state["pipeline"]
+        cross = next((e for e in state.get("extractions", []) if e.name == pcfg.cross_check_extractor), None)
+        bundle = build_bundle(pipeline, doc, cross, settings, file_name=Path(doc.path).name if doc else None)
+        code = run_checks(bundle, settings)
+        rcfg = settings.verification.llm_reviewer
+        if rcfg.enabled:
+            r_started = repo.now()
+            llm, meta = verification_reviewer.review(bundle, settings)
+            repo.log_agent_run(batch_id=state["batch_id"], invoice_id=state["invoice_id"], agent_name="llm_reviewer",
+                               model_name=meta["model"], prompt_version=meta["prompt"],
+                               raw_output={"report": llm.model_dump(mode="json") if llm else None,
+                                           "raw_model_output": meta["raw"]},
+                               started_at=r_started, finished_at=repo.now(), status="OK" if llm else "FAILED",
+                               error=meta["error"])
+            merged = verification_reviewer.merge(code, llm, meta["error"])
+        else:  # reviewer turned off in config: the code checks decide alone
+            llm, merged = None, code
+        base = base_amount(bundle)
+        context = {"beneficiary": (bundle.beneficiary or {}).get("name"),
+                   "prior_invoices": len(bundle.approved_history),
+                   "total_base": format_amount(base, settings.base_currency) if base is not None else None,
+                   "llm_reviewer": rcfg.enabled}
+        resolved = ("resolved_beneficiary_key", "resolved_beneficiary_address_key", "resolved_beneficiary_account_key")
+        return {"verification": merged, "verification_context": context,
+                "_audit": {"status": "OK" if merged.decision == "APPROVED" else "FAILED",
+                           "output": {"code": code.model_dump(mode="json"),
+                                      "llm": llm.model_dump(mode="json") if llm else None,
+                                      "merged": merged.model_dump(mode="json"),
+                                      "gex": {"prep_found": bundle.invoice_batch_prep is not None,
+                                              "buffer_rows": len(bundle.infrrd_field_buffer),
+                                              "extractions": len(bundle.ai_field_buffer),
+                                              "resolved": {k: getattr(bundle, k) for k in resolved},
+                                              "approved_history": len(bundle.approved_history)}}}}
 
     def decide(state: InvoiceState) -> dict:
         started = repo.now()
@@ -164,23 +225,36 @@ def build_invoice_graph(settings: Settings):
         guard = state.get("guardrail")
         doc = state.get("document")
         pipeline = state.get("pipeline")
-        decision, reasons = cori_agent.route(extractions, cons, val, anom, guard,
-                                             document_notes=doc.notes if doc else None,
-                                             pipeline_reasons=pipeline_reasons(pipeline, pcfg))
+        report = state.get("verification")
+        if report is not None:
+            decision, reasons = cori_agent.route_verified(report, guard, document_notes=doc.notes if doc else None,
+                                                          pipeline_notes=pipeline_reasons(pipeline, pcfg))
+            rules = "verification-rules.v1"
+        else:
+            decision, reasons = cori_agent.route(extractions, cons, val, anom, guard,
+                                                 document_notes=doc.notes if doc else None,
+                                                 pipeline_reasons=pipeline_reasons(pipeline, pcfg))
+            rules = "routing-rules.v1"
         repo.log_agent_run(batch_id=state["batch_id"], invoice_id=state["invoice_id"], agent_name="cori_router",
-                           model_name=DETERMINISTIC, prompt_version="routing-rules.v1",
+                           model_name=DETERMINISTIC, prompt_version=rules,
                            raw_output={"decision": decision.value,
                                        "reasons": [r.model_dump(mode="json") for r in reasons]},
                            started_at=started, finished_at=repo.now(), status="OK")
-        facts = cori_agent.summary_facts(decision, reasons, cons, val, anom)
+        if report is not None:
+            facts = cori_agent.verification_summary_facts(decision, reasons, report, cons,
+                                                          state.get("verification_context") or {})
+        else:
+            facts = cori_agent.summary_facts(decision, reasons, cons, val, anom)
         s_started = repo.now()
         summary, model, prompt = cori_agent.summarize(facts, settings.summary.use_llm)
         repo.log_agent_run(batch_id=state["batch_id"], invoice_id=state["invoice_id"], agent_name="cori_summary",
                            model_name=model, prompt_version=prompt, raw_output={"facts": facts, "summary": summary},
                            started_at=s_started, finished_at=repo.now(), status="OK")
+        if report is not None:
+            report = report.model_copy(update={"summary": summary})
         persist_decision(state["batch_id"], state["invoice_id"], decision, reasons, summary, extractions, cons, val,
-                         anom, guard, pipeline)
-        return {"decision": decision, "reasons": reasons, "summary": summary}
+                         anom, guard, pipeline, report)
+        return {"decision": decision, "reasons": reasons, "summary": summary, "verification": report}
 
     g = StateGraph(InvoiceState)
     g.add_node("load_document", load)
@@ -194,6 +268,7 @@ def build_invoice_graph(settings: Settings):
     g.add_node("consensus", consensus)
     g.add_node("validation", validation)
     g.add_node("anomaly", anomaly)
+    g.add_node("verification", verification)
     g.add_node("decide", decide)
     g.add_edge(START, "load_document")
     for name in sources:
@@ -202,7 +277,8 @@ def build_invoice_graph(settings: Settings):
     g.add_edge("content_guardrail", "consensus")
     g.add_edge("consensus", "validation")
     g.add_edge("validation", "anomaly")
-    g.add_edge("anomaly", "decide")
+    g.add_edge("anomaly", "verification")
+    g.add_edge("verification", "decide")
     g.add_edge("decide", END)
     return g.compile()
 
@@ -217,10 +293,11 @@ def _document_context(agreed) -> dict | None:
 
 
 def persist_decision(batch_id, invoice_id, decision, reasons, summary, extractions, cons, val, anom, guard=None,
-                     pipeline: PipelineInput | None = None):
+                     pipeline: PipelineInput | None = None, verification: VerificationReport | None = None):
     flags = ([guard.model_dump(mode="json")] if guard and not guard.passed else []) + \
             ([c.model_dump(mode="json") for c in val.checks if not c.passed] if val else []) + \
-            ([f.model_dump(mode="json") for f in anom.flags] if anom else [])
+            ([f.model_dump(mode="json") for f in anom.flags] if anom else []) + \
+            ([f.model_dump(mode="json") for f in verification.flags] if verification else [])
     detail = {
         "guardrail": guard.model_dump(mode="json") if guard else None,
         "document": _document_context(cons.agreed if cons else None),
@@ -233,6 +310,7 @@ def persist_decision(batch_id, invoice_id, decision, reasons, summary, extractio
                      "checks": [c.model_dump(mode="json") for c in pipeline.checks]} if pipeline else None,
         "validation": val.model_dump(mode="json") if val else None,
         "anomaly": anom.model_dump(mode="json") if anom else None,
+        "verification": verification.model_dump(mode="json") if verification else None,
     }
     repo.insert_decision(invoice_id=invoice_id, batch_id=batch_id, decision=decision.value, summary=summary,
                          reasons=[r.model_dump(mode="json") for r in reasons],

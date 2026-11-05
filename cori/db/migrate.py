@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cori.db import mapping as M
 from cori.db.connection import close_pools, connect, is_oracle, oracle_system_connection, sqlite_path
+from cori.db.gex import mapping as G
 
 log = logging.getLogger(__name__)
 MIGRATIONS = Path(__file__).parent / "migrations"
@@ -63,7 +64,7 @@ def migrate(reset: bool = True) -> None:
         with connect("admin") as conn:
             cur = conn.cursor()
             if reset:
-                for table in M.ALL_TABLES:
+                for table in G.SIMULATED_TABLES + M.ALL_TABLES:
                     try:
                         cur.execute(f"DROP TABLE {table} CASCADE CONSTRAINTS PURGE")
                     except Exception as exc:  # ORA-00942: table does not exist
@@ -75,6 +76,9 @@ def migrate(reset: bool = True) -> None:
             grants = (MIGRATIONS / "oracle" / "002_agent_grants.sql").read_text(encoding="utf-8")
             for stmt in _split_oracle(grants.replace("{AGENT}", agent)):
                 cur.execute(stmt)
+            gex_sim = (MIGRATIONS / "oracle" / "003_gex_sim.sql").read_text(encoding="utf-8")
+            for stmt in _split_oracle(gex_sim.replace("{AGENT}", agent)):  # dev/demo GEX simulation
+                cur.execute(stmt)
     else:
         path = sqlite_path()
         if reset:
@@ -83,5 +87,6 @@ def migrate(reset: bool = True) -> None:
                 if p.exists():
                     p.unlink()
         with connect("admin") as conn:
-            conn.executescript((MIGRATIONS / "sqlite" / "001_schema.sql").read_text(encoding="utf-8"))
+            for name in ("001_schema.sql", "002_gex_sim.sql"):
+                conn.executescript((MIGRATIONS / "sqlite" / name).read_text(encoding="utf-8"))
     log.info("migrations applied (%s)", "oracle" if is_oracle() else "sqlite")
