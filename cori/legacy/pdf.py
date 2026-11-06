@@ -55,7 +55,7 @@ def ocr_enabled() -> bool:
     """Azure Document Intelligence is used when configured, except in mock
     mode, which stays fully offline."""
     from cori.config import get_settings
-    from cori.ocr import azure_di
+    from cori.legacy.ocr import azure_di
     return get_settings().llm_provider != "mock" and azure_di.is_configured()
 
 
@@ -64,7 +64,7 @@ def _ocr_or_layer(path: str, max_pages: int, layer: str) -> tuple[str, str, list
     when Document Intelligence is not configured or fails."""
     notes: list[str] = []
     if ocr_enabled():
-        from cori.ocr import azure_di
+        from cori.legacy.ocr import azure_di
         try:
             return azure_di.analyze_layout(path, max_pages).text, "azure_di", notes
         except Exception as exc:  # network / service errors: keep going on the text layer

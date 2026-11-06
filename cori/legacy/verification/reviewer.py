@@ -13,7 +13,7 @@ import logging
 from cori.config import Settings
 from cori.llm.provider import ProviderUnavailable, get_provider
 from cori.prompts.registry import Prompt, load_prompt
-from cori.verification.schemas import CHECK_NAMES, Checks, Flag, VerificationBundle, VerificationReport
+from cori.legacy.verification.schemas import CHECK_NAMES, Checks, Flag, VerificationBundle, VerificationReport
 
 log = logging.getLogger(__name__)
 LLM_CHECK_PREFIX = "llm_reviewer"

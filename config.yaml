@@ -3,6 +3,42 @@
 base_currency: USD
 max_concurrent_invoices: 4
 
+# ---------------------------------------------------------------------------
+# Chrome River replacement: upload -> LiteParse -> extraction -> review graph
+# ---------------------------------------------------------------------------
+parser:                     # LiteParse. OCR language/server/tessdata: CORI_OCR_LANGUAGE, CORI_OCR_SERVER_URL, TESSDATA_PREFIX
+  pool_size: null           # worker processes for text-layer parses; null = CPU count - 1, 0 = in-process
+  ocr_pool_size: null       # worker processes for OCR parses; null = half of pool_size
+  parse_timeout: 30         # seconds; longer parses are killed and the document is marked FAILED
+  dpi: 150                  # OCR and page-screenshot resolution
+  line_y_tolerance: 4.0     # points; text items closer than this vertically form one line
+
+extraction:                 # LLM_PROVIDER=anthropic (key in .env) or mock (offline, no API calls)
+  model: claude-opus-5-5    # override with CORI_EXTRACTION_MODEL
+  effort: medium
+  max_tokens: 16000
+  prompt: extractor_lines.v1
+  confidence_cap: 0.95      # no field is more certain than this, even from a clean text layer
+  max_concurrent_uploads: 4
+
+review:                     # every threshold the review graph uses
+  vendor_match_threshold: 0.85
+  required_fields: [vendor_name, invoice_number, invoice_date, currency, total, iban]
+  confidence_checked_fields: [vendor_name, invoice_number, invoice_date, currency, subtotal, tax, total, iban, swift]
+  min_field_confidence: 0.85
+  amount_tolerance_minor_units: 1
+  max_invoice_age_days: 180
+  duplicate_amount_window_days: 45
+  amount_spike_multiple: 3.0
+  min_split_confidence: 0.80
+  auto_approve_min_confidence: 0.90
+  severity_weights: {high: 50, medium: 20, low: 5}
+  risk_cap: 100
+
+# ---------------------------------------------------------------------------
+# Legacy (cori/legacy only): Azure extractors, InvoicePipeline and GEX verification
+# ---------------------------------------------------------------------------
+
 extractors:
   # provider/model "default" = LLM_PROVIDER and its model from .env.
   # When LLM_PROVIDER=mock every extractor uses the offline mock provider.

@@ -13,12 +13,12 @@ from rapidfuzz import fuzz
 from cori.config import Settings
 from cori.consensus.normalize import normalize_vendor_name
 from cori.currency.fx import FxRateNotFound, FxService
-from cori.db import repository as repo
-from cori.db.gex import repository as gex
+from cori.legacy.db import repository as repo
+from cori.legacy.db.gex import repository as gex
 from cori.models.schemas import ExtractorResult
-from cori.pdf import DocumentContent
-from cori.pipeline.schemas import PipelineInput
-from cori.verification.schemas import (
+from cori.legacy.pdf import DocumentContent
+from cori.legacy.pipeline.schemas import PipelineInput
+from cori.legacy.verification.schemas import (
     BufferRow, ExtractionRow, FxToBase, HistoryRow, SourceDocument, VerificationBundle,
 )
 

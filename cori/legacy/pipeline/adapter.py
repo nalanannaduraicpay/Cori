@@ -20,7 +20,7 @@ from cori.consensus.normalize import normalize_extraction
 from cori.currency.parsing import quantize
 from cori.currency.reference import get_currency
 from cori.models.schemas import ExtractedInvoice, ExtractedLineItem, ExtractorResult, Reason, Severity
-from cori.pipeline.schemas import PipelineAmount, PipelineExtraction, PipelineInput, loads_exact
+from cori.legacy.pipeline.schemas import PipelineAmount, PipelineExtraction, PipelineInput, loads_exact
 
 NAME = "pipeline"
 METHOD = "pipeline"

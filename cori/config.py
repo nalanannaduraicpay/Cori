@@ -101,9 +101,71 @@ class VerificationConfig(BaseModel):
     llm_reviewer: LlmReviewerConfig = LlmReviewerConfig()
 
 
+class ParserConfig(BaseModel):
+    """LiteParse (cori/parsing). OCR language, server and tessdata come from .env."""
+    pool_size: int | None = None  # worker processes for text-layer parses; None = CPU count - 1, 0 = in-process
+    ocr_pool_size: int | None = None  # worker processes for OCR parses; None = half of pool_size
+    parse_timeout: float = 30  # seconds; a parse that runs longer is killed and the document FAILS
+    dpi: float = 150  # render resolution for OCR and page screenshots
+    line_y_tolerance: float = 4.0  # points; text items closer than this vertically share a line
+
+    def text_pool_size(self) -> int:
+        return max(1, (os.cpu_count() or 2) - 1) if self.pool_size is None else self.pool_size
+
+    def ocr_pool(self) -> int:
+        if self.ocr_pool_size is not None:
+            return self.ocr_pool_size
+        return max(1, self.text_pool_size() // 2) if self.text_pool_size() else 0
+
+
+class ExtractionConfig(BaseModel):
+    """Extraction agent: numbered LiteParse lines -> fields with source lines (cori/agents/extraction.py)."""
+    model: str = "claude-opus-5-5"
+    effort: str = "medium"  # low | medium | high | xhigh | max
+    max_tokens: int = 16000
+    prompt: str = "extractor_lines.v1"
+    confidence_cap: float = 0.95  # a field is never more certain than this, even on a clean text layer
+    max_concurrent_uploads: int = 4
+
+
+class SeverityWeights(BaseModel):
+    high: int = 50
+    medium: int = 20
+    low: int = 5
+
+
+class ReviewConfig(BaseModel):
+    """Every threshold the review graph uses (cori/agents/*, cori/graph)."""
+    vendor_match_threshold: float = 0.85  # fuzzy vendor-name score (0-1) to count as a known vendor
+    required_fields: list[str] = Field(default_factory=lambda: [
+        "vendor_name", "invoice_number", "invoice_date", "currency", "total", "iban"])
+    # fields whose reading confidence is checked against min_field_confidence
+    confidence_checked_fields: list[str] = Field(default_factory=lambda: [
+        "vendor_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax", "total", "iban", "swift"])
+    min_field_confidence: float = 0.85
+    amount_tolerance_minor_units: int = 1  # rounding allowed in line/subtotal/total arithmetic
+    max_invoice_age_days: int = 180
+    duplicate_amount_window_days: int = 45
+    amount_spike_multiple: float = 3.0  # total above this multiple of the vendor's median is flagged
+    min_split_confidence: float = 0.80  # share of past invoices that used the historical split
+    auto_approve_min_confidence: float = 0.90
+    severity_weights: SeverityWeights = SeverityWeights()
+    risk_cap: int = 100
+    new_bank_details_patterns: list[str] = Field(default_factory=lambda: [
+        r"\bnew\s+bank(ing)?\s+(details|account|information)\b",
+        r"\b(changed|updated?|amended)\s+(our\s+)?(bank(ing)?|payment|remittance)\s+(details|account|information)\b",
+        r"\b(bank(ing)?|payment)\s+(details|account)\s+(have|has)\s+changed\b",
+        r"\bplease\s+(note|update)\b.{0,60}\bbank\b",
+        r"\bnew\s+(iban|account\s+number)\b",
+    ])
+
+
 class Settings(BaseModel):
     base_currency: str = "USD"
     max_concurrent_invoices: int = 4
+    parser: ParserConfig = ParserConfig()
+    extraction: ExtractionConfig = ExtractionConfig()
+    review: ReviewConfig = ReviewConfig()
     extractors: dict[str, ExtractorConfig] = Field(default_factory=dict)
     consensus: ConsensusConfig = ConsensusConfig()
     validation: ValidationConfig = ValidationConfig()
@@ -123,6 +185,22 @@ class Settings(BaseModel):
     @property
     def llm_provider(self) -> str:
         return os.getenv("LLM_PROVIDER", "mock").lower()
+
+    @property
+    def ocr_language(self) -> str:
+        return os.getenv("CORI_OCR_LANGUAGE", "").strip() or "eng"
+
+    @property
+    def ocr_server_url(self) -> str | None:
+        return os.getenv("CORI_OCR_SERVER_URL", "").strip() or None
+
+    @property
+    def tessdata_path(self) -> str | None:
+        return os.getenv("TESSDATA_PREFIX", "").strip() or None
+
+    @property
+    def extraction_model(self) -> str:
+        return os.getenv("CORI_EXTRACTION_MODEL", "").strip() or self.extraction.model
 
     @property
     def upload_dir(self) -> Path:

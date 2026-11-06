@@ -6,10 +6,10 @@ from decimal import Decimal
 
 import pytest
 
-from cori.agents.anomaly import build_baseline, check_frequency, check_rates, check_total, choose_level, percentile
+from cori.legacy.agents.anomaly import build_baseline, check_frequency, check_rates, check_total, choose_level, percentile
 from cori.config import AnomalyConfig
 from cori.models.schemas import NormalizedLineItem
-from tests.conftest import make_invoice
+from tests.legacy.conftest import make_invoice
 
 D = Decimal
 CFG = AnomalyConfig()

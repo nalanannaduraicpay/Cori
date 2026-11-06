@@ -15,7 +15,7 @@ pytestmark = pytest.mark.oracle
 @pytest.fixture(scope="module")
 def oracle_demo():
     os.environ["DB_BACKEND"] = "oracle"
-    from cori.demo import setup
+    from cori.legacy.demo import setup
     return setup(register=True)["registered"]
 
 
@@ -29,14 +29,14 @@ def oracle_demo():
 ])
 def test_agent_user_cannot_change_reference_or_history(oracle_demo, sql):
     import oracledb
-    from cori.db.connection import connect
+    from cori.legacy.db.connection import connect
     with pytest.raises(oracledb.DatabaseError, match="ORA-(41900|01031)"):
         with connect("agent") as conn:
             conn.cursor().execute(sql)
 
 
 def test_embeddings_use_native_vector_type(oracle_demo):
-    from cori.db.connection import connect
+    from cori.legacy.db.connection import connect
     with connect("admin") as conn:
         cur = conn.cursor()
         cur.execute("SELECT DATA_TYPE FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'INVOICE_EMBEDDINGS' "
@@ -45,8 +45,8 @@ def test_embeddings_use_native_vector_type(oracle_demo):
 
 
 def test_full_pipeline_on_oracle(oracle_demo):
-    from cori import service
-    from cori.demo import compare_outcomes, load_expected
+    from cori.legacy import service
+    from cori.legacy.demo import compare_outcomes, load_expected
     batch_id = service.submit_batch(list(oracle_demo.values()), "pytest-oracle")
     service.run_batch(batch_id)
     rows = compare_outcomes(load_expected(), {f: service.decision_view(i) for f, i in oracle_demo.items()})

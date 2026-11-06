@@ -16,15 +16,15 @@ import textwrap
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from cori.config import get_settings  # noqa: E402
-from cori.demo import SAMPLES_DIR, compare_outcomes, load_expected, register_samples, setup  # noqa: E402
+from cori.legacy.demo import SAMPLES_DIR, compare_outcomes, load_expected, register_samples, setup  # noqa: E402
 
 
 def run_in_process(no_seed: bool, mode: str) -> dict[str, dict]:
-    from cori import service
-    from cori.samples.generate import generate
+    from cori.legacy import service
+    from cori.legacy.samples.generate import generate
 
     if no_seed:
         registered = register_samples(generate(SAMPLES_DIR), mode)
@@ -45,9 +45,9 @@ def run_in_process(no_seed: bool, mode: str) -> dict[str, dict]:
 
 def run_via_api(base: str, no_seed: bool, mode: str) -> dict[str, dict]:
     import httpx
-    from cori.pipeline.schemas import dumps_exact
-    from cori.samples.generate import generate
-    from cori.samples.pipeline_payloads import payloads
+    from cori.legacy.pipeline.schemas import dumps_exact
+    from cori.legacy.samples.generate import generate
+    from cori.legacy.samples.pipeline_payloads import payloads
 
     if not no_seed:
         setup(register=False)

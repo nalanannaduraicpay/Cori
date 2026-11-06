@@ -29,7 +29,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
 from cori.mockdata import reference as R
-from cori.samples.generate import degrade_to_scan
+from cori.mockdata.scan import degrade_to_scan
 
 AUTO_APPROVE, AP_REVIEW = "AUTO_APPROVE", "AP_REVIEW"
 
@@ -129,13 +129,14 @@ def mock_invoices(today: date | None = None) -> list[MockInvoice]:
              Line("Drafting of letter before action", Decimal("2410.00"))),
             AP_REVIEW, "high", your_ref="Brackwater Lowe", vendor_id=gb.id, tax_label="VAT (outside scope)",
             note="Please note our new bank details below. Kindly update your records and remit "
-                 "this and all future payments to the new account."),
+                 "this and all future payments to the new account.", expected_matters=matters(gb)),
         MockInvoice(
             3, "03_duplicate_invoice_number.pdf", "Invoice number already in history",
             Payee.of(fr), reused["invoice_number"], today - timedelta(days=8),
             (Line("Hearing preparation before the Tribunal de commerce", Decimal("6240.00")),
              Line("Attendance at hearing", Decimal("3315.00"))),
-            AP_REVIEW, "high", your_ref="Brackwater Lowe", vendor_id=fr.id, tax_label="TVA (autoliquidation)"),
+            AP_REVIEW, "high", your_ref="Brackwater Lowe", vendor_id=fr.id, tax_label="TVA (autoliquidation)",
+            expected_matters=matters(fr)),
         MockInvoice(
             4, "04_amount_spike_matter_refs.pdf", "Total over 3x vendor median, matter refs on lines",
             Payee.of(es), "ISA-INV-0201", today - timedelta(days=6),

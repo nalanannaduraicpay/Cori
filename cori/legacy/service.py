@@ -10,11 +10,11 @@ from pathlib import Path
 
 from cori.config import get_settings
 from cori.currency.parsing import format_amount
-from cori.db import mapping as M
-from cori.db import repository as repo
-from cori.graph.build_graph import run_batch_graph
-from cori.pdf import image_kind, image_to_pdf, pdf_name
-from cori.pipeline.schemas import PipelineSubmission
+from cori.legacy.db import mapping as M
+from cori.legacy.db import repository as repo
+from cori.legacy.graph.build_graph import run_batch_graph
+from cori.legacy.pdf import image_kind, image_to_pdf, pdf_name
+from cori.legacy.pipeline.schemas import PipelineSubmission
 
 log = logging.getLogger(__name__)
 SUBMITTABLE = {M.STATUS_PENDING, M.STATUS_NEEDS_REVIEW}

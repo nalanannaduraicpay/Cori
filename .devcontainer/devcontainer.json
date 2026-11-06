@@ -1,6 +1,6 @@
 {
   // GitHub Codespaces / VS Code Dev Containers: Python 3.12 + Oracle AI Database 26ai Free.
-  // After the codespace opens:  python scripts/wait_for_db.py && python scripts/run_demo.py
+  // After the codespace opens:  python scripts/seed_mock_db.py && python scripts/make_test_invoices.py
   "name": "Cori (Python 3.12 + Oracle 26ai Free)",
   "dockerComposeFile": "docker-compose.devcontainer.yml",
   "service": "app",

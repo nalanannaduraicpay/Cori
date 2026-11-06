@@ -10,12 +10,12 @@ from decimal import Decimal
 
 import pytest
 
-from cori.agents.extractors import run_extractor
+from cori.legacy.agents.extractors import run_extractor
 from cori.config import ConsensusConfig, ExtractorConfig
-from cori.consensus.compare import compare
-from cori.evaluation import score
-from cori.pdf import load_document
-from cori.samples import scanned_cover
+from cori.legacy.consensus.compare import compare
+from cori.legacy.evaluation import score
+from cori.legacy.pdf import load_document
+from cori.legacy.samples import scanned_cover
 
 pytestmark = pytest.mark.llm
 

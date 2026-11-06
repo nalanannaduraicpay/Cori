@@ -7,13 +7,13 @@ from decimal import Decimal
 import pytest
 
 from cori.config import Settings
-from cori.pipeline.schemas import dumps_exact
-from cori.verification import banking
-from cori.verification.checks import dual_norm_equal, json_to_buffer, run_checks
-from cori.verification.schemas import (
+from cori.legacy.pipeline.schemas import dumps_exact
+from cori.legacy.verification import banking
+from cori.legacy.verification.checks import dual_norm_equal, json_to_buffer, run_checks
+from cori.legacy.verification.schemas import (
     BufferRow, ExtractionRow, FxToBase, HistoryRow, SourceDocument, VerificationBundle,
 )
-from tests.conftest import make_invoice, make_result
+from tests.legacy.conftest import make_invoice, make_result
 
 TODAY = date(2026, 11, 2)
 INVOICE_DATE = TODAY - timedelta(days=5)

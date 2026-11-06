@@ -11,10 +11,10 @@ from pydantic import ValidationError
 from cori.config import PipelineConfig
 from cori.currency.parsing import parse_amount
 from cori.models.schemas import Severity
-from cori.pipeline.adapter import (
+from cori.legacy.pipeline.adapter import (
     parse_extraction, pipeline_extractor_result, pipeline_reasons, printed, to_extracted_invoice,
 )
-from cori.pipeline.schemas import PipelineInput, PipelineSubmission, dumps_exact, loads_exact
+from cori.legacy.pipeline.schemas import PipelineInput, PipelineSubmission, dumps_exact, loads_exact
 
 CFG = PipelineConfig(enabled=True)
 

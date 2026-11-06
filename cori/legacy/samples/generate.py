@@ -18,8 +18,8 @@ from reportlab.pdfgen import canvas
 
 from cori.currency.parsing import quantize
 from cori.currency.reference import minor_units
-from cori.samples import demo_data as D
-from cori.samples.demo_data import SampleSpec
+from cori.legacy.samples import demo_data as D
+from cori.legacy.samples.demo_data import SampleSpec
 
 SYMBOLS = {"USD": "$", "CAD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "SGD": "S$", "AUD": "A$",
            "CHF": "CHF", "INR": "Rs.", "MXN": "MX$", "BRL": "R$"}

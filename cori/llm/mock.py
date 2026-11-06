@@ -205,8 +205,8 @@ class MockProvider(LLMProvider):
         """Stand-in for the LLM reviewer: re-runs Cori's code checks on the bundle it was sent,
         so offline runs exercise the reviewer path and the merge without changing outcomes."""
         from cori.config import get_settings
-        from cori.verification.checks import run_checks
-        from cori.verification.schemas import VerificationBundle
+        from cori.legacy.verification.checks import run_checks
+        from cori.legacy.verification.schemas import VerificationBundle
 
         m = _BUNDLE_RE.search(user_text)
         if not m:

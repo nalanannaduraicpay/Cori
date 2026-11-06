@@ -5,9 +5,9 @@ from datetime import date
 from decimal import Decimal
 
 from cori.config import ConsensusConfig
-from cori.consensus.compare import compare
+from cori.legacy.consensus.compare import compare
 from cori.models.schemas import NormalizedLineItem
-from tests.conftest import make_invoice, make_result
+from tests.legacy.conftest import make_invoice, make_result
 
 CFG = ConsensusConfig()
 

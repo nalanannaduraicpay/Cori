@@ -12,7 +12,7 @@ from cori.config import Settings
 from cori.consensus.normalize import normalize_account, normalize_swift, normalize_vendor_name
 from cori.currency.fx import FxRateNotFound, FxService
 from cori.currency.parsing import format_amount, minor_unit_value, resolve_currency
-from cori.db import repository as repo
+from cori.legacy.db import repository as repo
 from cori.models.schemas import (
     CheckResult, CurrencyResolution, NormalizedInvoice, Severity, ValidationResult,
 )

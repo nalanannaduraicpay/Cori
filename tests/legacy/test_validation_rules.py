@@ -4,13 +4,13 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 
-from cori.agents.validation import (
+from cori.legacy.agents.validation import (
     check_arithmetic, check_bank, check_client_matter, check_currency, check_dates, check_duplicates,
     check_required_fields, check_vendor, match_vendor,
 )
 from cori.currency.parsing import resolve_currency
 from cori.models.schemas import NormalizedLineItem
-from tests.conftest import make_invoice
+from tests.legacy.conftest import make_invoice
 
 VENDORS = [
     {"vendor_id": "V001", "name": "Harrington & Cole LLP", "country": "US", "default_currency": "USD",

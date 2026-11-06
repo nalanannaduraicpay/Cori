@@ -19,7 +19,7 @@ from cori.config import ExtractorConfig
 from cori.consensus.normalize import normalize_extraction
 from cori.llm.provider import ProviderUnavailable, SchemaValidationError, get_provider
 from cori.models.schemas import ExtractedInvoice, ExtractorResult
-from cori.pdf import DocumentContent
+from cori.legacy.pdf import DocumentContent
 from cori.prompts.registry import load_prompt
 
 log = logging.getLogger(__name__)

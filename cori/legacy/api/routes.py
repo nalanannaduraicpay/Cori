@@ -8,13 +8,13 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from cori import service
+from cori.legacy import service
 from cori.config import get_settings
-from cori.db import mapping as M
-from cori.db import repository as repo
-from cori.pdf import image_kind
-from cori.pipeline.schemas import PipelineSubmission, loads_exact
-from cori.verification.schemas import VerificationReport
+from cori.legacy.db import mapping as M
+from cori.legacy.db import repository as repo
+from cori.legacy.pdf import image_kind
+from cori.legacy.pipeline.schemas import PipelineSubmission, loads_exact
+from cori.legacy.verification.schemas import VerificationReport
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024

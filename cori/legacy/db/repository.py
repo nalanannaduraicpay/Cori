@@ -13,8 +13,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterable
 
-from cori.db import mapping as M
-from cori.db.connection import connect, is_oracle, limit, vector_bind, vector_distance
+from cori.legacy.db import mapping as M
+from cori.legacy.db.connection import connect, is_oracle, limit, vector_bind, vector_distance
 
 _id_lock = threading.Lock()
 

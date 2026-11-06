@@ -66,7 +66,7 @@ def _isolated_samples_dir(tmp_path_factory):
     """Demo setup regenerates the sample PDFs (dates are relative to today).
     Point it at a temp dir so test runs never modify the committed
     sample_invoices/ and always use samples generated for today."""
-    import cori.demo as demo
+    import cori.legacy.demo as demo
     original = demo.SAMPLES_DIR
     demo.SAMPLES_DIR = tmp_path_factory.mktemp("sample_invoices")
     try:
@@ -86,7 +86,7 @@ def sqlite_demo(tmp_path_factory):
     saved = {k: os.environ.get(k) for k in ("DB_BACKEND", "SQLITE_PATH", "UPLOAD_DIR", "LLM_PROVIDER")}
     os.environ.update(DB_BACKEND="sqlite", SQLITE_PATH=str(tmp / "cori_test.db"), UPLOAD_DIR=str(tmp / "uploads"),
                       LLM_PROVIDER="mock")
-    from cori.demo import setup
+    from cori.legacy.demo import setup
     try:
         yield setup(register=True)["registered"]
     finally:
@@ -99,7 +99,7 @@ def sqlite_demo(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def samples_dir(tmp_path_factory) -> Path:
-    from cori.samples.generate import generate
+    from cori.legacy.samples.generate import generate
     out = tmp_path_factory.mktemp("samples")
     generate(out)
     return out

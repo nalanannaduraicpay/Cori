@@ -10,9 +10,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from cori.db import repository as repo
-from cori.db.connection import limit
-from cori.db.gex import mapping as G
+from cori.legacy.db import repository as repo
+from cori.legacy.db.connection import limit
+from cori.legacy.db.gex import mapping as G
 
 ROLE = "gex"
 _AMOUNTS = {"entry_fx_amount", "entry_usd_amount", "usd_amount"}

@@ -16,19 +16,19 @@ from decimal import Decimal, InvalidOperation
 
 from rapidfuzz import fuzz
 
-from cori.agents.anomaly import build_baseline, check_total
+from cori.legacy.agents.anomaly import build_baseline, check_total
 from cori.agents.injection import scan_for_injection
-from cori.agents.validation import check_arithmetic, check_dates
+from cori.legacy.agents.validation import check_arithmetic, check_dates
 from cori.config import Settings
-from cori.consensus.compare import compare
+from cori.legacy.consensus.compare import compare
 from cori.consensus.normalize import normalize_extraction, normalize_swift, normalize_vendor_name
 from cori.currency.parsing import format_amount, minor_unit_value
 from cori.currency.reference import get_currency
 from cori.models.schemas import ExtractorResult, Severity
-from cori.pipeline.adapter import parse_extraction, pipeline_reasons, to_extracted_invoice
-from cori.pipeline.schemas import PipelineExtraction, PipelineInput, loads_exact
-from cori.verification import banking
-from cori.verification.schemas import (
+from cori.legacy.pipeline.adapter import parse_extraction, pipeline_reasons, to_extracted_invoice
+from cori.legacy.pipeline.schemas import PipelineExtraction, PipelineInput, loads_exact
+from cori.legacy.verification import banking
+from cori.legacy.verification.schemas import (
     CHECK_NAMES, Checks, FieldResult, Flag, VerificationBundle, VerificationReport,
 )
 

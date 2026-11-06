@@ -18,7 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from cori.models.schemas import ExtractorResult
-from cori.pipeline.schemas import PipelineCheck
+from cori.legacy.pipeline.schemas import PipelineCheck
 
 CheckStatus = Literal["pass", "fail"]
 CHECK_NAMES = ("readiness", "completeness", "pipeline_fidelity", "source_accuracy", "internal_consistency",

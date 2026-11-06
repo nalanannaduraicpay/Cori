@@ -31,13 +31,14 @@ from sqlalchemy.types import TypeDecorator
 from cori.config import ROOT
 
 # Document lifecycle: UPLOADED -> PARSED -> EXTRACTED -> REVIEWED, or FAILED with an error.
+# A FAILED document can be retried (FAILED -> UPLOADED) from its saved original.
 UPLOADED, PARSED, EXTRACTED, REVIEWED, FAILED = "UPLOADED", "PARSED", "EXTRACTED", "REVIEWED", "FAILED"
 _NEXT_STATUS = {
     UPLOADED: {PARSED, FAILED},
     PARSED: {EXTRACTED, FAILED},
     EXTRACTED: {REVIEWED, FAILED},
     REVIEWED: {REVIEWED, FAILED},  # Cori can be run again on a reviewed document
-    FAILED: set(),
+    FAILED: {UPLOADED},  # retry: the saved original is parsed again (reopen_document)
 }
 
 
@@ -451,6 +452,11 @@ def update_document(document_id: int, *, status: str | None = None, **fields) ->
 
 def fail_document(document_id: int, error: str) -> None:
     update_document(document_id, status=FAILED, error=error[:4000])
+
+
+def reopen_document(document_id: int) -> None:
+    """Send a FAILED document back to UPLOADED so it can be processed again; its error is cleared."""
+    update_document(document_id, status=UPLOADED, error=None)
 
 
 def get_document(document_id: int) -> dict | None:

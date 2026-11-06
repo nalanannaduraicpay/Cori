@@ -14,10 +14,10 @@ from decimal import Decimal
 from cori.currency.fx import FxService, dict_lookup
 from cori.currency.parsing import quantize
 from cori.currency.reference import CURRENCIES, DEMO_CURRENCIES
-from cori.db import mapping as M
-from cori.db import repository as repo
+from cori.legacy.db import mapping as M
+from cori.legacy.db import repository as repo
 from cori.llm.provider import get_embedder
-from cori.samples import demo_data as D
+from cori.legacy.samples import demo_data as D
 
 log = logging.getLogger(__name__)
 

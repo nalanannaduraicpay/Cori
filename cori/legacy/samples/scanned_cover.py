@@ -15,7 +15,7 @@ from pathlib import Path
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from cori.samples.generate import _left, _right, degrade_to_scan
+from cori.legacy.samples.generate import _left, _right, degrade_to_scan
 
 FILE_NAME = "synthetic_cover_email_jpy_scan.pdf"
 

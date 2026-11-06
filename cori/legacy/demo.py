@@ -6,10 +6,10 @@ import logging
 import re
 
 from cori.config import ROOT, get_settings
-from cori.db.migrate import migrate
-from cori.db.seed import seed
-from cori.samples.generate import generate
-from cori.service import register_pipeline_submission, register_upload
+from cori.legacy.db.migrate import migrate
+from cori.legacy.db.seed import seed
+from cori.legacy.samples.generate import generate
+from cori.legacy.service import register_pipeline_submission, register_upload
 
 log = logging.getLogger(__name__)
 SAMPLES_DIR = ROOT / "sample_invoices"
@@ -53,8 +53,8 @@ def register_samples(expected: list[dict], mode: str = "upload") -> dict[str, in
         raise ValueError(f"mode must be one of {MODES}")
     if mode == "upload":
         return {e["file"]: register_upload(SAMPLES_DIR / e["file"], e["file"]) for e in expected}
-    from cori.pipeline.schemas import PipelineSubmission
-    from cori.samples.pipeline_payloads import payloads
+    from cori.legacy.pipeline.schemas import PipelineSubmission
+    from cori.legacy.samples.pipeline_payloads import payloads
     by_file = payloads()
     return {e["file"]: register_pipeline_submission(SAMPLES_DIR / e["file"],
                                                     PipelineSubmission.model_validate(by_file[e["file"]]), e["file"])
@@ -64,15 +64,15 @@ def register_samples(expected: list[dict], mode: str = "upload") -> dict[str, in
 def simulate_gex_writes() -> dict[str, dict | None]:
     """What InvoicePipeline Stage 4 writes to GEX for each sample before it is sent
     to Cori (buffer rows, resolver keys, prep write-back), in the simulated tables."""
-    from cori.db.gex.simulate import write_pipeline_results
-    from cori.samples.pipeline_payloads import payloads
+    from cori.legacy.db.gex.simulate import write_pipeline_results
+    from cori.legacy.samples.pipeline_payloads import payloads
     return {f: write_pipeline_results(p, f) for f, p in payloads().items()}
 
 
 def setup(register: bool = True, mode: str = "upload") -> dict:
     """Reset DB, seed history and the simulated GEX tables, regenerate sample PDFs,
     register them as PENDING."""
-    from cori.db.gex.simulate import seed_gex
+    from cori.legacy.db.gex.simulate import seed_gex
     migrate(reset=True)
     _clear_uploads()
     stats = seed()

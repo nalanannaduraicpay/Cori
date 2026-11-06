@@ -7,7 +7,7 @@ python -m pip install --user --upgrade pip
 python -m pip install --user -r requirements.txt
 
 # .env is gitignored: generate one for the in-container Oracle if it is missing.
-# ORACLE_PWD must match docker-compose.devcontainer.yml; scripts/migrate.py uses
+# ORACLE_PWD must match docker-compose.devcontainer.yml; scripts/legacy/migrate.py uses
 # it (as SYSTEM) to create CORI_OWNER and CORI_AGENT with the random passwords.
 if [ ! -f .env ]; then
   python - <<'PY'
@@ -33,5 +33,6 @@ PY
 fi
 
 echo
-echo "Next:  python scripts/wait_for_db.py && python scripts/run_demo.py"
-echo "UI:    python scripts/setup_demo.py && uvicorn cori.api.main:app --host 0.0.0.0 --port 8000"
+echo "Next:  python scripts/seed_mock_db.py && python scripts/make_test_invoices.py"
+echo "UI:    uvicorn cori.api.main:app --host 0.0.0.0 --port 8000   (upload data/test_invoices, then Send to Cori)"
+echo "Legacy demo (Oracle): python scripts/legacy/wait_for_db.py && python scripts/legacy/run_demo.py"

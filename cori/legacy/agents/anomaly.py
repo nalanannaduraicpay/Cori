@@ -18,7 +18,7 @@ from statistics import mean, median, pstdev
 
 from cori.config import AnomalyConfig, Settings
 from cori.currency.parsing import format_amount, quantize
-from cori.db import repository as repo
+from cori.legacy.db import repository as repo
 from cori.llm.provider import get_embedder
 from cori.models.schemas import (
     AnomalyFlag, AnomalyResult, Baseline, NormalizedInvoice, Severity, SimilarInvoice, ValidationResult,

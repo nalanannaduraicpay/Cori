@@ -1,14 +1,14 @@
 """LLM reviewer merge, prompt, routing and the mock reviewer (no DB, no network)."""
 from __future__ import annotations
 
-from cori.agents.cori import route_verified
+from cori.legacy.agents.cori import route_verified
 from cori.llm.mock import MockProvider
 from cori.llm.provider import SchemaValidationError
 from cori.models.schemas import CheckResult, DecisionStatus, Reason, Severity
-from cori.verification import reviewer
-from cori.verification.checks import run_checks
-from cori.verification.schemas import Flag, VerificationReport
-from tests.test_verification_checks import bundle, settings
+from cori.legacy.verification import reviewer
+from cori.legacy.verification.checks import run_checks
+from cori.legacy.verification.schemas import Flag, VerificationReport
+from tests.legacy.test_verification_checks import bundle, settings
 
 
 def report(decision="APPROVED", flags=(), **checks) -> VerificationReport:

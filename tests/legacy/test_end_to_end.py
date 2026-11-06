@@ -10,21 +10,21 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(scope="module")
 def processed(sqlite_demo):
-    from cori import service
+    from cori.legacy import service
     batch_id = service.submit_batch(list(sqlite_demo.values()), "pytest")
     service.run_batch(batch_id)
     return batch_id, {f: service.decision_view(i) for f, i in sqlite_demo.items()}
 
 
 def test_every_sample_reaches_expected_outcome(processed):
-    from cori.demo import compare_outcomes, load_expected
+    from cori.legacy.demo import compare_outcomes, load_expected
     rows = compare_outcomes(load_expected(), processed[1])
     mismatches = [(r["file"], r["expected"], r["actual"], r["actual_reasons"]) for r in rows if not r["match"]]
     assert not mismatches
 
 
 def test_batch_completed_with_counts(processed):
-    from cori import service
+    from cori.legacy import service
     s = service.batch_status(processed[0])
     assert s["status"] == "COMPLETED" and s["processed"] == s["invoice_count"] == 14
     assert s["decision_counts"] == {"ADVANCED_TO_APPROVAL": 6, "NEEDS_REVIEW": 8}
@@ -41,7 +41,7 @@ def test_decision_detail_is_complete(processed):
 
 
 def test_audit_trail_reconstructs_every_step(processed):
-    from cori.db import repository as repo
+    from cori.legacy.db import repository as repo
     batch_id, views = processed
     runs = repo.get_agent_runs(views["01_clean_usd_harrington.pdf"]["invoice_id"], batch_id)
     agents = [r["agent_name"] for r in runs]
@@ -54,15 +54,15 @@ def test_audit_trail_reconstructs_every_step(processed):
 
 
 def test_invoice_statuses_moved(processed):
-    from cori.db import repository as repo
+    from cori.legacy.db import repository as repo
     views = processed[1]
     assert repo.get_invoice(views["01_clean_usd_harrington.pdf"]["invoice_id"])["status"] == "ADVANCED_TO_APPROVAL"
     assert repo.get_invoice(views["13_prompt_injection.pdf"]["invoice_id"])["status"] == "NEEDS_REVIEW"
 
 
 def test_resubmitted_copy_is_caught_as_duplicate(processed):
-    from cori import service
-    from cori.demo import SAMPLES_DIR
+    from cori.legacy import service
+    from cori.legacy.demo import SAMPLES_DIR
     copy_id = service.register_upload(SAMPLES_DIR / "03_clean_gbp_whitmore.pdf", "copy.pdf")
     service.run_batch(service.submit_batch([copy_id], "pytest"))
     v = service.decision_view(copy_id)
@@ -71,8 +71,8 @@ def test_resubmitted_copy_is_caught_as_duplicate(processed):
 
 
 def test_cannot_queue_same_invoice_twice(sqlite_demo):
-    from cori import service
-    from cori.demo import SAMPLES_DIR
+    from cori.legacy import service
+    from cori.legacy.demo import SAMPLES_DIR
     i = service.register_upload(SAMPLES_DIR / "01_clean_usd_harrington.pdf", "twice.pdf")
     service.submit_batch([i], "pytest")
     with pytest.raises(service.SubmissionError):
@@ -80,9 +80,9 @@ def test_cannot_queue_same_invoice_twice(sqlite_demo):
 
 
 def test_interrupted_batch_is_released(sqlite_demo):
-    from cori import service
-    from cori.db import repository as repo
-    from cori.demo import SAMPLES_DIR
+    from cori.legacy import service
+    from cori.legacy.db import repository as repo
+    from cori.legacy.demo import SAMPLES_DIR
     i = service.register_upload(SAMPLES_DIR / "01_clean_usd_harrington.pdf", "crash.pdf")
     b = service.submit_batch([i], "pytest")  # never run: simulates a server stop
     assert b in repo.recover_interrupted_batches()
@@ -95,7 +95,7 @@ def test_interrupted_batch_is_released(sqlite_demo):
 @pytest.fixture(scope="module")
 def client(sqlite_demo):
     from fastapi.testclient import TestClient
-    from cori.api.main import app
+    from cori.legacy.api.main import app
     with TestClient(app) as c:
         yield c
 
@@ -106,7 +106,7 @@ def test_api_health(client):
 
 
 def test_api_send_to_cori_flow(client):
-    from cori.demo import SAMPLES_DIR
+    from cori.legacy.demo import SAMPLES_DIR
     with open(SAMPLES_DIR / "07_bank_details_mismatch.pdf", "rb") as fh:
         up = client.post("/invoices/upload", files={"file": ("bank.pdf", fh, "application/pdf")})
     assert up.status_code == 201 and up.json()["status"] == "PENDING"
@@ -130,8 +130,8 @@ def test_api_send_to_cori_flow(client):
 
 def test_api_accepts_invoice_images_as_pdf(client):
     import pymupdf
-    from cori.db import repository as repo
-    from cori.demo import SAMPLES_DIR
+    from cori.legacy.db import repository as repo
+    from cori.legacy.demo import SAMPLES_DIR
     with pymupdf.open(SAMPLES_DIR / "01_clean_usd_harrington.pdf") as d:
         jpg = d[0].get_pixmap(dpi=100).tobytes("jpeg")
     up = client.post("/invoices/upload", files={"file": ("phone photo.jpg", jpg, "image/jpeg")})

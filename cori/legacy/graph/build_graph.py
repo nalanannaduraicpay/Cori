@@ -30,25 +30,25 @@ from typing import Callable
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from cori.agents import anomaly as anomaly_agent
-from cori.agents import cori as cori_agent
-from cori.agents import validation as validation_agent
-from cori.agents.extractors import run_extractor
+from cori.legacy.agents import anomaly as anomaly_agent
+from cori.legacy.agents import cori as cori_agent
+from cori.legacy.agents import validation as validation_agent
+from cori.legacy.agents.extractors import run_extractor
 from cori.agents.injection import injection_check
 from cori.config import Settings, get_settings
-from cori.consensus.compare import compare
+from cori.legacy.consensus.compare import compare
 from cori.currency.parsing import format_amount
-from cori.db import mapping as M
-from cori.db import repository as repo
-from cori.graph.state import BatchState, InvoiceState
+from cori.legacy.db import mapping as M
+from cori.legacy.db import repository as repo
+from cori.legacy.graph.state import BatchState, InvoiceState
 from cori.models.schemas import DecisionStatus, Reason, Severity
-from cori.pdf import load_document
-from cori.pipeline.adapter import pipeline_extractor_result, pipeline_reasons
-from cori.pipeline.schemas import PipelineInput
-from cori.verification import reviewer as verification_reviewer
-from cori.verification.checks import base_amount, run_checks
-from cori.verification.gather import build_bundle
-from cori.verification.schemas import VerificationReport
+from cori.legacy.pdf import load_document
+from cori.legacy.pipeline.adapter import pipeline_extractor_result, pipeline_reasons
+from cori.legacy.pipeline.schemas import PipelineInput
+from cori.legacy.verification import reviewer as verification_reviewer
+from cori.legacy.verification.checks import base_amount, run_checks
+from cori.legacy.verification.gather import build_bundle
+from cori.legacy.verification.schemas import VerificationReport
 
 log = logging.getLogger(__name__)
 DETERMINISTIC = "deterministic-python"

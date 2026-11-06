@@ -25,13 +25,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from cori.agents.extractors import run_extractor  # noqa: E402
+from cori.legacy.agents.extractors import run_extractor  # noqa: E402
 from cori.config import ROOT, get_settings  # noqa: E402
-from cori.consensus.compare import compare  # noqa: E402
-from cori.evaluation import score  # noqa: E402
-from cori.pdf import image_kind, image_to_pdf, load_document  # noqa: E402
+from cori.legacy.consensus.compare import compare  # noqa: E402
+from cori.legacy.evaluation import score  # noqa: E402
+from cori.legacy.pdf import image_kind, image_to_pdf, load_document  # noqa: E402
 
 REAL_DIR = ROOT / "samples" / "real"
 SUFFIXES = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -56,7 +56,7 @@ def _cases(args, tmp: Path) -> list[tuple[Path, dict]]:
             continue
         cases.append((p, json.loads(exp_path.read_text(encoding="utf-8"))))
     if args.synthetic:
-        from cori.samples import scanned_cover
+        from cori.legacy.samples import scanned_cover
         cases.append((scanned_cover.write(tmp), scanned_cover.EXPECTED))
     return cases
 

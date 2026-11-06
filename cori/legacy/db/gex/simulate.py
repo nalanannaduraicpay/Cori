@@ -21,11 +21,11 @@ from rapidfuzz import fuzz
 
 from cori.consensus.normalize import normalize_vendor_name
 from cori.currency.reference import CURRENCIES
-from cori.db import mapping as M
-from cori.db import repository as repo
-from cori.db.gex import mapping as G
-from cori.samples import demo_data as D
-from cori.verification.checks import json_to_buffer
+from cori.legacy.db import mapping as M
+from cori.legacy.db import repository as repo
+from cori.legacy.db.gex import mapping as G
+from cori.legacy.samples import demo_data as D
+from cori.legacy.verification.checks import json_to_buffer
 
 ROLE = "admin"
 HISTORY_KEY_OFFSET = 1_000_000  # history prep keys: offset + Cori INVOICES.INVOICE_ID

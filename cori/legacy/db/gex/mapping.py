@@ -17,7 +17,7 @@ The verification spec's names differ from GEX in a few places:
 from __future__ import annotations
 
 from cori.config import get_settings
-from cori.db.mapping import Table
+from cori.legacy.db.mapping import Table
 
 PREP = Table("INVOICE_BATCH_PREP", object_key="OBJECT_KEY", batch_key="BATCH_KEY", file_name="FILE_NAME",
              invoice_number="INVOICE_NUMBER", invoice_date="INVOICE_DATE", currency_key="CURRENCY_KEY",

@@ -8,7 +8,7 @@ section only if:
 The content guardrail (instruction-like text aimed at AI systems) is reported
 as a HIGH validation-level reason and always blocks advancement.
 For invoices that arrive with InvoicePipeline output, the pipeline's Stage 4
-check results are added as reasons too (``cori.pipeline.adapter.pipeline_reasons``);
+check results are added as reasons too (``cori.legacy.pipeline.adapter.pipeline_reasons``);
 a blocking one keeps the invoice in review.
 Pipeline invoices with a GEX prep record are routed by ``route_verified``
 instead: the verification report (code checks + LLM reviewer) must say
@@ -29,7 +29,7 @@ from cori.models.schemas import (
     ValidationResult,
 )
 from cori.prompts.registry import load_prompt
-from cori.verification.schemas import VerificationReport
+from cori.legacy.verification.schemas import VerificationReport
 
 log = logging.getLogger(__name__)
 SUMMARY_PROMPT = "cori_summary.v1"

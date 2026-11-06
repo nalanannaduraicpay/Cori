@@ -54,3 +54,16 @@ td.dis-critical { background: var(--bad-bg); } td.dis-minor { background: var(--
 .feedback .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .toast { position: fixed; bottom: 18px; right: 18px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 6px; font-size: 13px; }
 @media (max-width: 640px) { .layout { padding: 0 16px; } .topbar { padding: 10px 16px; } }
+/* Cori review UI */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.tab { background: none; border: none; border-bottom: 2px solid transparent; padding: 8px 14px; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
+.tab.active { color: var(--brand-2); border-bottom-color: var(--brand-2); }
+.detail-cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
+.detail-cols > div:last-child { position: sticky; top: 12px; }
+.page-img { width: 100%; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
+.conf-low { color: var(--bad); font-weight: 700; }
+.fields th { width: 120px; }
+.bad-box { background: var(--bad-bg); border-left-color: var(--bad); }
+ul.plain { margin: 0; padding-left: 0; list-style: none; }
+ul.plain li { padding: 2px 0; }
+@media (max-width: 900px) { .detail-cols { grid-template-columns: 1fr; } .detail-cols > div:last-child { position: static; } }

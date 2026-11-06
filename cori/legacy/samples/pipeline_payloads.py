@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from cori.samples import demo_data as D
-from cori.samples.generate import build_values
+from cori.legacy.samples import demo_data as D
+from cori.legacy.samples.generate import build_values
 
 MODEL_NAME = "gpt-5-nano"
 

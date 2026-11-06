@@ -8,16 +8,16 @@ from decimal import Decimal
 
 import pytest
 
-from cori.agents.cori import route
-from cori.agents.extractors import run_extractor
+from cori.legacy.agents.cori import route
+from cori.legacy.agents.extractors import run_extractor
 from cori.config import ConsensusConfig, ExtractorConfig
-from cori.consensus.compare import compare
-from cori.evaluation import score
+from cori.legacy.consensus.compare import compare
+from cori.legacy.evaluation import score
 from cori.models.schemas import CoverNote, NormalizedLineItem
-from cori.ocr import azure_di
-from cori.pdf import image_kind, image_to_pdf, load_document, pdf_name
-from cori.samples import scanned_cover
-from tests.conftest import make_invoice, make_result
+from cori.legacy.ocr import azure_di
+from cori.legacy.pdf import image_kind, image_to_pdf, load_document, pdf_name
+from cori.legacy.samples import scanned_cover
+from tests.legacy.conftest import make_invoice, make_result
 
 MOCK = {"provider": "mock", "model": "mock"}
 

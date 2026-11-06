@@ -19,9 +19,9 @@ def pipeline_api(tmp_path_factory):
     os.environ.update(DB_BACKEND="sqlite", SQLITE_PATH=str(tmp / "cori_pipeline.db"), UPLOAD_DIR=str(tmp / "uploads"),
                       LLM_PROVIDER="mock")
     from fastapi.testclient import TestClient
-    from cori.api.main import app
-    from cori.demo import setup
-    from cori.samples.pipeline_payloads import payloads
+    from cori.legacy.api.main import app
+    from cori.legacy.demo import setup
+    from cori.legacy.samples.pipeline_payloads import payloads
     try:
         setup(register=False)
         with TestClient(app) as c:
@@ -35,8 +35,8 @@ def pipeline_api(tmp_path_factory):
 
 
 def _post(client, file_name: str, payload: dict | str):
-    from cori.demo import SAMPLES_DIR
-    from cori.pipeline.schemas import dumps_exact
+    from cori.legacy.demo import SAMPLES_DIR
+    from cori.legacy.pipeline.schemas import dumps_exact
     body = payload if isinstance(payload, str) else dumps_exact(payload)
     with open(SAMPLES_DIR / file_name, "rb") as fh:
         return client.post("/invoices/from-pipeline", files={"file": (file_name, fh, "application/pdf")},
@@ -59,7 +59,7 @@ def processed(pipeline_api):
 
 
 def test_every_sample_reaches_expected_outcome(processed):
-    from cori.demo import compare_outcomes, load_expected
+    from cori.legacy.demo import compare_outcomes, load_expected
     rows = compare_outcomes(load_expected("pipeline"), processed[1])
     mismatches = [(r["file"], r["expected"], r["actual"], r["actual_reasons"]) for r in rows if not r["match"]]
     assert not mismatches
@@ -126,7 +126,7 @@ def test_invalid_payloads_are_rejected(pipeline_api):
 
 def test_blocking_stage4_warning_and_unreadable_extraction(processed, pipeline_api):
     client, by_file = pipeline_api
-    from cori.db.gex.simulate import write_pipeline_results
+    from cori.legacy.db.gex.simulate import write_pipeline_results
     base = by_file["04_clean_jpy_tanaka.pdf"]
     checks = [c if c["check_name"] != "vendor_account_name_match" else
               {**c, "result": "WARN", "detail": "Vendor name does not match bank account name"} for c in base["checks"]]
@@ -151,7 +151,7 @@ def test_blocking_stage4_warning_and_unreadable_extraction(processed, pipeline_a
 
 def test_verification_report_follows_the_spec(processed, pipeline_api):
     client, _ = pipeline_api
-    from cori.verification.schemas import CHECK_NAMES, VerificationReport
+    from cori.legacy.verification.schemas import CHECK_NAMES, VerificationReport
     reports = {f: client.get(f"/invoices/{v['invoice_id']}/verification") for f, v in processed[1].items()}
     assert all(r.status_code == 200 for r in reports.values())
     reports = {f: VerificationReport.model_validate(r.json()) for f, r in reports.items()}
@@ -206,7 +206,7 @@ def test_second_extraction_for_the_same_prep_is_not_ready(processed, pipeline_ap
 
 def test_plain_uploads_still_use_every_extractor(processed, pipeline_api):
     client, _ = pipeline_api
-    from cori.demo import SAMPLES_DIR
+    from cori.legacy.demo import SAMPLES_DIR
     with open(SAMPLES_DIR / "10_european_number_format_eur.pdf", "rb") as fh:
         inv_id = client.post("/invoices/upload", files={"file": ("plain.pdf", fh, "application/pdf")}).json()["invoice_id"]
     batch_id = client.post("/batches", json={"invoice_ids": [inv_id], "submitted_by": "pytest"}).json()["batch_id"]

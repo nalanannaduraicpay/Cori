@@ -7,9 +7,9 @@ import os
 import re
 from pathlib import Path
 
-from cori.db import mapping as M
-from cori.db.connection import close_pools, connect, is_oracle, oracle_system_connection, sqlite_path
-from cori.db.gex import mapping as G
+from cori.legacy.db import mapping as M
+from cori.legacy.db.connection import close_pools, connect, is_oracle, oracle_system_connection, sqlite_path
+from cori.legacy.db.gex import mapping as G
 
 log = logging.getLogger(__name__)
 MIGRATIONS = Path(__file__).parent / "migrations"

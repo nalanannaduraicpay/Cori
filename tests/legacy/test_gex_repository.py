@@ -10,7 +10,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(scope="module")
 def gex(sqlite_demo):
-    from cori.db.gex import repository
+    from cori.legacy.db.gex import repository
     return repository
 
 
@@ -56,6 +56,6 @@ def test_expected_fields_and_history(gex):
 
 def test_owner_prefix(monkeypatch):
     from cori.config import get_settings
-    from cori.db.gex import mapping as G
+    from cori.legacy.db.gex import mapping as G
     monkeypatch.setattr(get_settings().gex, "owner", "GEX")
     assert G.q(G.PREP) == "GEX.INVOICE_BATCH_PREP"

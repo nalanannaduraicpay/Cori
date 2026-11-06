@@ -7,11 +7,11 @@ from decimal import Decimal
 
 import pytest
 
-from cori.agents.extractors import run_extractor
+from cori.legacy.agents.extractors import run_extractor
 from cori.config import ExtractorConfig
 from cori.consensus.normalize import normalize_extraction
 from cori.llm.mock import MockProvider, parse_invoice_text
-from cori.pdf import load_document
+from cori.legacy.pdf import load_document
 
 MOCK = {"provider": "mock", "model": "mock"}
 

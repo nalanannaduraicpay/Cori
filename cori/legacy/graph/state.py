@@ -7,9 +7,9 @@ from typing import Annotated, Any, Optional, TypedDict
 from cori.models.schemas import (
     AnomalyResult, CheckResult, ConsensusResult, DecisionStatus, ExtractorResult, Reason, ValidationResult,
 )
-from cori.pdf import DocumentContent
-from cori.pipeline.schemas import PipelineInput
-from cori.verification.schemas import VerificationReport
+from cori.legacy.pdf import DocumentContent
+from cori.legacy.pipeline.schemas import PipelineInput
+from cori.legacy.verification.schemas import VerificationReport
 
 
 class InvoiceState(TypedDict, total=False):

@@ -1,21 +1,21 @@
-// Cori demo UI - plain JS, no build step.
-// All invoice-derived text is untrusted: always render through esc().
+// Cori review UI - plain JS, no build step.
+// Everything read from an invoice is untrusted: always render it through esc().
 "use strict";
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const STEPS = [["document_loader", "Load"], ["extractors", "Extract"], ["content_guardrail", "Guardrail"], ["consensus_engine", "Consensus"],
-  ["validation_agent", "Validate"], ["anomaly_agent", "Anomaly"], ["decided", "Decide"]];
-const FIELDS = ["vendor_name", "vendor_id", "vendor_country", "invoice_number", "invoice_date", "due_date", "currency",
-  "subtotal", "tax_amount", "total_amount", "client_number", "matter_number", "bank_name", "bank_account", "swift_bic"];
-let pollTimer = null;
+const FIELDS = [["vendor_name", "Vendor"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"],
+  ["currency", "Currency"], ["your_ref", "Your Ref"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["total", "Total"],
+  ["iban", "IBAN"], ["swift", "SWIFT/BIC"]];
+const MIN_CONFIDENCE = 0.85;
+let current = null; // document shown in the detail panel
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   if (!r.ok) {
     let detail = r.statusText;
-    try { detail = JSON.stringify((await r.json()).detail); } catch (_) { /* keep statusText */ }
-    throw new Error(`${r.status}: ${detail}`);
+    try { const body = await r.json(); detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail); } catch (_) { /* keep statusText */ }
+    throw new Error(detail);
   }
   return r.json();
 }
@@ -23,239 +23,251 @@ async function api(path, opts = {}) {
 function toast(msg) {
   const t = document.createElement("div");
   t.className = "toast"; t.textContent = msg;
-  document.body.appendChild(t); setTimeout(() => t.remove(), 3500);
+  document.body.appendChild(t); setTimeout(() => t.remove(), 5000);
 }
 
+const pct = (v) => (v === null || v === undefined ? "-" : `${(v * 100).toFixed(1)}%`);
+
 function decisionBadge(d) {
-  if (!d) return '<span class="badge info">-</span>';
-  return d === "ADVANCED_TO_APPROVAL" ? '<span class="badge ok">Advanced to approval</span>'
-    : '<span class="badge bad">Needs review</span>';
+  if (!d) return '<span class="badge info">not reviewed</span>';
+  return d === "AUTO_APPROVE" ? '<span class="badge ok">Auto-approve</span>' : '<span class="badge bad">AP review</span>';
 }
 function statusBadge(s) {
-  const cls = { PENDING: "info", ADVANCED_TO_APPROVAL: "ok", NEEDS_REVIEW: "bad", CORI_PROCESSING: "warn" }[s] || "info";
+  const cls = { EXTRACTED: "info", REVIEWED: "ok", FAILED: "bad", UPLOADED: "warn", PARSED: "warn" }[s] || "info";
   return `<span class="badge ${cls}">${esc(s)}</span>`;
 }
 function sevBadge(s) {
-  const cls = { HIGH: "bad", MEDIUM: "warn", LOW: "info", INFO: "info" }[s] || "info";
+  const cls = { high: "bad", medium: "warn", low: "info" }[s] || "info";
   return `<span class="badge ${cls}">${esc(s)}</span>`;
 }
-const money = (m) => (m && m.amount != null ? esc(m.display) : '<span class="muted">n/a</span>');
+function confCell(v) {
+  if (v === null || v === undefined) return '<td class="num muted">-</td>';
+  return `<td class="num ${v < MIN_CONFIDENCE ? "conf-low" : ""}">${pct(v)}</td>`;
+}
 
-// ---------------------------------------------------------------- health
-async function loadHealth() {
+// --- header + tabs ---------------------------------------------------------------
+async function health() {
   try {
     const h = await api("/health");
-    $("#health").textContent = `DB ${h.database} (${h.db_backend}) · LLM ${h.llm_provider} · extractors: ${h.extractors.join(", ")}`;
+    $("#health").textContent = `DB ${h.database}${h.database_ok ? "" : " (down)"} · extraction ${h.extraction_model} · OCR ${h.ocr_language}`;
   } catch (e) { $("#health").textContent = "API unreachable"; }
 }
 
-// ---------------------------------------------------------------- invoices
-async function loadInvoices() {
-  const status = $("#filter").value;
-  const rows = await api("/invoices" + (status ? `?status=${encodeURIComponent(status)}` : ""));
-  const tb = $("#invoice-table tbody");
-  tb.innerHTML = rows.map((r) => `
-    <tr class="clickable" data-id="${r.invoice_id}">
-      <td><input type="checkbox" class="pick" value="${r.invoice_id}" ${["PENDING", "NEEDS_REVIEW"].includes(r.status) ? "" : "disabled"}></td>
-      <td class="mono">${r.invoice_id}</td><td>${esc(r.file_name)}${r.source === "PIPELINE" ? ' <span class="small muted">· via Invoice Pipeline</span>' : ""}</td>
-      <td>${statusBadge(r.status)}</td><td class="small muted">${esc((r.created_at || "").replace("T", " "))}</td>
-    </tr>`).join("");
-  $("#empty").hidden = rows.length > 0;
-  tb.querySelectorAll("tr").forEach((tr) => tr.addEventListener("click", (ev) => {
-    if (ev.target.classList.contains("pick")) return;
-    const st = tr.querySelector(".badge").textContent;
-    if (st !== "PENDING") showDetail(tr.dataset.id);
-  }));
-  tb.querySelectorAll(".pick").forEach((cb) => cb.addEventListener("change", updateSend));
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  $("#upload-panel").hidden = name !== "upload";
+  $("#queue-panel").hidden = name !== "queue";
+  if (name === "queue") loadReviews();
+  else loadDocuments();
+}
+
+// --- upload tab ---------------------------------------------------------------------
+async function loadDocuments() {
+  const firm = encodeURIComponent($("#firm").value.trim() || "1");
+  const { documents } = await api(`/documents?firm_id=${firm}`);
+  const body = $("#doc-table tbody");
+  body.innerHTML = documents.map((d) => {
+    const sendable = d.status === "EXTRACTED" || d.status === "REVIEWED";
+    const read = d.status === "FAILED" ? `<span class="small">${esc(d.error)}</span>`
+      : d.mean_confidence === null ? "" : `${d.ocr_used ? '<span class="badge warn">OCR</span> ' : ""}<span class="small muted">${pct(d.mean_confidence)}</span>`;
+    const action = d.status === "FAILED" ? `<button class="btn link" data-retry="${d.id}">Retry</button>`
+      : `<button class="btn link" data-open="${d.id}">Open</button>`;
+    return `<tr><td><input type="checkbox" class="pick" value="${d.id}" ${sendable ? "" : "disabled"}></td>
+      <td class="mono">${d.id}</td><td>${esc(d.filename)}</td><td>${statusBadge(d.status)}</td><td>${read}</td>
+      <td>${decisionBadge(d.review && d.review.decision)}</td><td>${action}</td></tr>`;
+  }).join("");
+  $("#doc-empty").hidden = documents.length > 0;
   $("#select-all").checked = false;
   updateSend();
 }
 
-function selectedIds() { return [...document.querySelectorAll(".pick:checked")].map((c) => Number(c.value)); }
-function updateSend() {
-  const n = selectedIds().length;
-  $("#send").disabled = n === 0;
-  $("#send").textContent = n ? `Send ${n} to Cori` : "Send to Cori";
+function picked() { return [...document.querySelectorAll(".pick:checked")].map((c) => Number(c.value)); }
+function updateSend() { $("#send").disabled = picked().length === 0; }
+
+async function upload(files) {
+  if (!files.length) return;
+  const form = new FormData();
+  [...files].forEach((f) => form.append("files", f));
+  form.append("firm_id", $("#firm").value.trim() || "1");
+  $("#upload-status").textContent = `Reading ${files.length} file(s): parsing, OCR where needed, extracting fields…`;
+  try {
+    const { documents } = await api("/documents", { method: "POST", body: form });
+    const problems = documents.filter((d) => d.status !== "EXTRACTED");
+    $("#upload-status").textContent = `${documents.length - problems.length} of ${documents.length} read.`;
+    problems.forEach((d) => toast(`${d.filename}: ${d.status}${d.error ? ` - ${d.error}` : ""}`));
+  } catch (e) {
+    $("#upload-status").textContent = "";
+    toast(`Upload failed: ${e.message}`);
+  }
+  $("#upload").value = "";
+  loadDocuments();
 }
 
 async function sendToCori() {
-  const ids = selectedIds();
-  if (!ids.length) return;
+  const ids = picked();
   $("#send").disabled = true;
   try {
-    const res = await api("/batches", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ invoice_ids: ids, submitted_by: "demo.user" }) });
-    toast(`Batch submitted: ${res.invoice_count} invoices`);
-    watchBatch(res.batch_id);
-  } catch (e) { toast("Submit failed: " + e.message); updateSend(); }
+    const { results } = await api("/cori/run", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ document_ids: ids }) });
+    const failed = results.filter((r) => r.error);
+    failed.forEach((r) => toast(`Document ${r.document_id}: ${r.error}`));
+    toast(`Cori reviewed ${results.length - failed.length} of ${ids.length} invoice(s).`);
+    showTab("queue");
+  } catch (e) { toast(`Send to Cori failed: ${e.message}`); updateSend(); }
 }
 
-async function uploadFiles(files) {
-  for (const f of files) {
-    const fd = new FormData(); fd.append("file", f);
-    try { await api("/invoices/upload", { method: "POST", body: fd }); toast(`Uploaded ${f.name}`); }
-    catch (e) { toast(`Upload failed for ${f.name}: ${e.message}`); }
-  }
-  $("#filter").value = "PENDING";
-  loadInvoices();
+async function retry(id) {
+  try {
+    const d = await api(`/documents/${id}/retry`, { method: "POST" });
+    toast(`${d.filename}: ${d.status}${d.error ? ` - ${d.error}` : ""}`);
+  } catch (e) { toast(`Retry failed: ${e.message}`); }
+  loadDocuments();
 }
 
-// ---------------------------------------------------------------- batch progress
-function stepChips(item) {
-  const cur = item.status === "DONE" ? "decided" : (item.current_step || "").startsWith("extractor_") ? "extractors" : item.current_step;
-  const idx = STEPS.findIndex(([k]) => k === cur);
-  return `<div class="steps">${STEPS.map(([k, label], i) => {
-    const cls = item.status === "DONE" || i < idx ? "done" : i === idx ? "active" : "";
-    return `<span class="step ${cls}">${label}</span>`;
-  }).join("")}</div>`;
+// --- review queue -----------------------------------------------------------------
+async function loadReviews() {
+  const decision = $("#decision-filter").value;
+  const { reviews } = await api(`/reviews${decision ? `?decision=${decision}` : ""}`);
+  $("#review-table tbody").innerHTML = reviews.map((r) => {
+    const top = r.reasons[0];
+    return `<tr class="clickable" data-open="${r.document_id}">
+      <td>${esc(r.filename)} ${r.ocr_used ? '<span class="badge warn">OCR</span>' : ""}</td>
+      <td>${esc(r.vendor_name || "unknown vendor")}</td><td>${decisionBadge(r.decision)}</td>
+      <td class="num">${r.risk_score}</td>${confCell(r.confidence)}
+      <td class="small">${top ? `${sevBadge(top.severity)} ${esc(top.message.slice(0, 110))}${top.message.length > 110 ? "…" : ""}` : '<span class="muted">none</span>'}
+        ${r.reasons.length > 1 ? `<span class="muted"> +${r.reasons.length - 1} more</span>` : ""}</td>
+      <td class="small">${r.approvers.map((a) => esc(a.name)).join(", ")}</td></tr>`;
+  }).join("");
+  $("#review-empty").hidden = reviews.length > 0;
 }
 
-function watchBatch(batchId) {
-  clearInterval(pollTimer);
-  $("#batch-panel").hidden = false;
-  $("#batch-id").textContent = batchId;
-  const tick = async () => {
-    let b;
-    try { b = await api(`/batches/${batchId}`); } catch (e) { return; }
-    $("#batch-bar").style.width = `${Math.round((100 * b.processed) / Math.max(1, b.invoice_count))}%`;
-    $("#batch-meta").innerHTML = `${esc(b.status)} · ${b.processed}/${b.invoice_count} processed · ` +
-      `<span class="badge ok">${b.decision_counts.ADVANCED_TO_APPROVAL || 0} advanced</span> ` +
-      `<span class="badge bad">${b.decision_counts.NEEDS_REVIEW || 0} need review</span>`;
-    $("#batch-table tbody").innerHTML = b.items.map((it) => `
-      <tr class="${it.decision ? "clickable" : ""}" data-id="${it.invoice_id}">
-        <td class="mono">${it.invoice_id}</td><td>${esc(it.file_name)}</td><td>${stepChips(it)}</td>
-        <td>${decisionBadge(it.decision)}</td>
-        <td>${it.decision ? '<button class="btn link">View</button>' : ""}</td>
-      </tr>`).join("");
-    $("#batch-table tbody").querySelectorAll("tr.clickable").forEach((tr) =>
-      tr.addEventListener("click", () => showDetail(tr.dataset.id)));
-    if (["COMPLETED", "FAILED", "INTERRUPTED"].includes(b.status)) { clearInterval(pollTimer); loadInvoices(); }
-  };
-  tick();
-  pollTimer = setInterval(tick, 1000);
+// --- document detail --------------------------------------------------------------
+function lineText(doc, n) {
+  const ln = doc.lines.find((l) => l.n === n);
+  return ln ? `<span class="mono small">L${n}</span> <span class="small">${esc(ln.text)}</span>` : '<span class="muted">-</span>';
 }
 
-// ---------------------------------------------------------------- detail
-function extractorTable(v) {
-  const ex = v.extractions || [];
-  if (!ex.length) return '<p class="muted">No extractor output.</p>';
-  const dis = Object.fromEntries((v.consensus?.disagreements || []).map((d) => [d.field, d]));
-  const status = v.consensus?.field_status || {};
-  const head = `<tr><th>Field</th>${ex.map((e) => `<th>${esc(e.name)}<div class="small muted">${esc(e.method)} · ${esc(e.model)}</div>
-      ${e.status === "ok" ? "" : `<div class="badge bad">${esc(e.status)}</div><div class="small">${esc(e.error)}</div>`}</th>`).join("")}<th>Consensus</th></tr>`;
-  const val = (e, f) => {
-    if (!e.normalized) return "";
-    if ((e.fields_not_provided || []).includes(f)) return "(not supplied)";
-    if (f === "currency") return e.normalized.currency || (e.normalized.currency_candidates?.length ? `? ${e.normalized.currency_candidates.join("/")}` : "");
-    return e.normalized[f] ?? "";
-  };
-  const rows = FIELDS.map((f) => {
-    const d = dis[f];
-    const cls = d ? (d.critical ? "dis-critical" : "dis-minor") : "";
-    return `<tr><td>${f}</td>${ex.map((e) => `<td class="${cls} mono">${esc(val(e, f))}</td>`).join("")}
-      <td class="small">${esc(status[f] || "")}${d ? `<div class="muted">${esc(d.resolution)}</div>` : ""}</td></tr>`;
-  });
-  const li = dis.line_items;
-  rows.push(`<tr><td>line_items</td>${ex.map((e) => `<td class="${li ? (li.critical ? "dis-critical" : "dis-minor") : ""} small">
-      ${e.normalized ? e.normalized.line_items.length + " lines" : ""}</td>`).join("")}<td class="small">${esc(status.line_items || "")}</td></tr>`);
-  return `<table class="grid">${head}${rows.join("")}</table>
-    <p class="small muted">Red = critical field disagreement (blocks advancement); amber = non-critical, resolved by majority.</p>`;
+function renderReview(r) {
+  if (!r) return '<p class="muted">Not sent to Cori yet.</p>';
+  const reasons = r.reasons.length ? `<ul class="reasons">${r.reasons.map((x) =>
+    `<li>${sevBadge(x.severity)}<span>${esc(x.message)} <span class="muted small">(${esc(x.agent)} · ${esc(x.code)})</span></span></li>`).join("")}</ul>`
+    : '<p class="muted">No flags.</p>';
+  const split = r.splits.length ? `<table class="grid"><thead><tr><th>Matter</th><th>Client</th><th class="num">Share</th>
+      <th class="num">Amount</th><th>Matter currency</th><th>Responsible attorney</th></tr></thead><tbody>${r.splits.map((s) =>
+      `<tr><td class="mono">${esc(s.matter_number)}</td><td>${esc(s.client_name)}</td><td class="num">${pct(Number(s.share))}</td>
+       <td class="num">${esc(s.amount)} ${esc(s.currency)}</td>
+       <td>${esc(s.matter_currency)}${s.fx_required ? ' <span class="badge warn">FX</span>' : ""}</td>
+       <td>${esc(s.attorney_name)}</td></tr>`).join("")}</tbody></table>`
+    : '<p class="muted">No split: AP codes this invoice.</p>';
+  return `<div class="decision-head">${decisionBadge(r.decision)}<span>Risk <b>${r.risk_score}</b>/100</span>
+      <span>Confidence <b>${pct(r.confidence)}</b></span>
+      <span class="muted small">reviewed ${esc(r.run_at)} · vendor ${esc(r.vendor_name || "not on file")}</span></div>
+    <h3>Reasons</h3>${reasons}
+    <h3>Matter split</h3>${split}
+    <h3>Approvers</h3><p>${r.approvers.length ? r.approvers.map((a) => `${esc(a.name)} <span class="muted small">${esc(a.email)}</span>`).join("<br>") : '<span class="muted">none (no split)</span>'}</p>`;
 }
 
-function baselineBlock(a) {
-  const b = a.baseline;
-  if (!b) return `<p class="muted">${esc(a.skipped_reason || "No baseline.")}</p>`;
-  return `<dl class="kv">
-    <dt>Level used</dt><dd><b>${esc(b.level)}</b> ${b.level_key ? `(${esc(b.level_key)})` : ""} · n=${b.count}
-      <span class="small muted">tried: ${esc((b.levels_tried || []).join(", "))}</span></dd>
-    <dt>Median</dt><dd>${money(b.median)}</dd><dt>Mean</dt><dd>${money(b.mean)}</dd>
-    <dt>Std dev</dt><dd>${money(b.std)}</dd><dt>95th percentile</dt><dd>${money(b.p95)}</dd>
-    <dt>z-score</dt><dd>${a.z_score ?? "n/a"}</dd>
-    <dt>Native (${esc(b.native_currency || "-")})</dt><dd>median ${money(b.native_median)} · p95 ${money(b.native_p95)} · n=${b.native_count}</dd>
-  </dl>`;
+function renderFields(doc) {
+  const x = doc.extracted;
+  if (!x) return '<p class="muted">No fields were read.</p>';
+  const rows = FIELDS.map(([k, label]) => {
+    const f = x[k] || {};
+    return `<tr><th>${label}</th><td class="mono">${esc(f.value ?? "-")}</td>${confCell(f.value === null ? null : f.confidence)}
+      <td>${f.source_line ? lineText(doc, f.source_line) : '<span class="muted">-</span>'}</td></tr>`;
+  }).join("");
+  const items = (x.line_items || []).map((li) =>
+    `<tr><td>${esc(li.description)}</td><td class="mono">${esc(li.matter_ref || "-")}</td><td class="num">${esc(li.amount ?? "-")}</td>
+     ${confCell(li.confidence)}<td class="mono small">${li.source_line ? `L${li.source_line}` : "-"}</td></tr>`).join("");
+  const checks = Object.entries(x.self_checks || {}).map(([k, c]) =>
+    `<li class="${c.passed === false ? "check-bad" : c.passed ? "check-ok" : ""}">${esc(c.message)}</li>`).join("");
+  const meta = x.extraction || {};
+  return `<table class="grid fields"><thead><tr><th>Field</th><th>Value</th><th class="num">Confidence</th><th>Read from</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    <h3>Line items</h3>${items ? `<table class="grid"><thead><tr><th>Description</th><th>Matter</th><th class="num">Amount</th>
+      <th class="num">Confidence</th><th>Line</th></tr></thead><tbody>${items}</tbody></table>` : '<p class="muted">None read.</p>'}
+    <h3>Self-checks</h3><ul class="plain">${checks}</ul>
+    <p class="muted small">Read by ${esc(meta.provider)}:${esc(meta.model)} · prompt ${esc(meta.prompt_version)} · ${esc(doc.parse_engine)}</p>`;
 }
 
-function pipelineBlock(p) {
-  if (!p) return "";
-  const keys = [["doc", p.doc_id], ["prep_key", p.prep_key], ["batch_key", p.batch_key], ["extraction", p.extraction_id]]
-    .filter(([, x]) => x != null).map(([k, x]) => `${k} ${esc(x)}`).join(" · ");
-  const checks = p.checks || [];
-  const cls = (r) => (r === "PASS" ? "check-ok" : r === "SKIP" ? "muted" : "check-bad");
-  return `<h3>Source: Invoice Pipeline</h3>
-    <p class="small">${keys} · model ${esc(p.model_name || "unknown")} · Stage 4 status <b>${esc(p.validation_status || "n/a")}</b></p>
-    ${checks.length ? `<ul class="reasons">${checks.map((c) => `<li class="${cls(c.result)}"><span class="mono small">${esc(c.result)}</span>
-      <span>${esc(c.check_name)}${c.detail ? ` - ${esc(c.detail)}` : ""}</span></li>`).join("")}</ul>` : ""}`;
-}
-
-async function showDetail(id) {
-  const v = await api(`/invoices/${id}/decision`);
-  const p = $("#detail-panel"); p.hidden = false;
-  if (!v.decision) { $("#detail").innerHTML = `<p>No decision yet for invoice ${esc(id)}.</p>`; return; }
-  const inv = v.invoice;
-  const checks = v.validation_checks || [];
-  const flags = v.anomaly?.flags || [];
-  const sims = v.anomaly?.similar_invoices || [];
-  $("#detail").innerHTML = `
-    <div class="panel-head"><div class="decision-head"><h2>Invoice ${esc(v.invoice_id)} · ${esc(v.file_name)}</h2>
-      ${decisionBadge(v.decision)}</div>
-      <div><a class="btn secondary" href="/invoices/${encodeURIComponent(v.invoice_id)}/pdf" target="_blank" rel="noopener">Open PDF</a>
-      <a class="btn secondary" href="/invoices/${encodeURIComponent(v.invoice_id)}/audit" target="_blank" rel="noopener">Audit trail</a></div></div>
-    <div class="summary"><b>Cori:</b> ${esc(v.summary)}</div>
-    ${pipelineBlock(v.pipeline)}
-    <h3>Reasons</h3>
-    ${v.reasons.length ? `<ul class="reasons">${v.reasons.map((r) => `<li>${sevBadge(r.severity)}
-      <span class="mono small">${esc(r.code)}</span><span>${esc(r.message)}</span>${r.blocking ? "" : '<span class="badge info">note</span>'}</li>`).join("")}</ul>`
-      : '<p class="muted">No issues found.</p>'}
-    <div class="cols">
-      <div><h3>Invoice (agreed values)</h3><dl class="kv">
-        <dt>Vendor</dt><dd>${esc(inv.vendor_name)} <span class="muted">${esc(inv.vendor_id || "")}</span></dd>
-        <dt>Invoice no.</dt><dd class="mono">${esc(inv.invoice_number)}</dd><dt>Date</dt><dd>${esc(inv.invoice_date)}</dd>
-        <dt>Client / matter</dt><dd>${esc(inv.client_number)} / ${esc(inv.matter_number)}</dd>
-        <dt>Currency</dt><dd>${esc(inv.currency || "unresolved")} <span class="small muted">${esc(inv.currency_resolution?.method || "")}</span></dd>
-        <dt>Subtotal</dt><dd>${money(inv.subtotal)}</dd><dt>Tax</dt><dd>${money(inv.tax)}</dd>
-        <dt>Total</dt><dd><b>${money(inv.total)}</b></dd><dt>Total (base)</dt><dd>${money(inv.total_base)}</dd>
-        <dt>FX used</dt><dd>${v.fx.rate ? `${esc(v.fx.pair)} ${esc(Number(v.fx.rate).toFixed(6))} <span class="small muted">rate date ${esc(v.fx.rate_date)}</span>` : "n/a"}</dd>
-      </dl></div>
-      <div><h3>Validation checks</h3><ul class="reasons">${checks.map((c) =>
-        `<li class="${c.passed ? "check-ok" : "check-bad"}"><span>${esc(c.message)}</span></li>`).join("") || '<li class="muted">Not run</li>'}</ul></div>
-    </div>
-    <h3>Extractors side by side</h3>${extractorTable(v)}
-    <div class="cols">
-      <div><h3>Anomaly baseline</h3>${baselineBlock(v.anomaly || {})}</div>
-      <div><h3>Anomaly flags</h3>${flags.length ? `<ul class="reasons">${flags.map((f) => `<li>${sevBadge(f.severity)} <span>${esc(f.message)}</span></li>`).join("")}</ul>` : '<p class="muted">None</p>'}</div>
-    </div>
-    <h3>Similar historical invoices (vector search)</h3>
-    ${sims.length ? `<table class="grid"><tr><th>Invoice</th><th>Vendor</th><th>Date</th><th class="num">Total</th><th class="num">Total (base)</th><th class="num">Distance</th></tr>
-      ${sims.map((s) => `<tr><td class="mono">${esc(s.invoice_number)}</td><td>${esc(s.vendor_name)}</td><td>${esc(s.invoice_date)}</td>
-        <td class="num">${money(s.total)}</td><td class="num">${money(s.total_base)}</td><td class="num">${esc(s.distance)}</td></tr>`).join("")}</table>
-      <p class="small muted">Average of the closest ${sims.length}: ${money(v.anomaly.similar_avg)}</p>` : '<p class="muted">None</p>'}
-    <h3>Reviewer feedback</h3>
-    <form class="feedback" id="fb">
-      <div class="row"><input type="text" name="reviewer" placeholder="Reviewer" required>
-        <input type="text" name="field" placeholder="Field (e.g. total_amount)"><input type="text" name="value" placeholder="Corrected value"></div>
-      <div class="row">${[...new Set(v.reasons.map((r) => r.code))].map((c) => `<label class="small"><input type="checkbox" name="clear" value="${esc(c)}"> clear ${esc(c)}</label>`).join("")}</div>
-      <div><button class="btn secondary" type="submit">Save feedback</button></div>
-      ${(v.feedback || []).length ? `<p class="small muted">${v.feedback.length} feedback record(s) saved.</p>` : ""}
+function renderFeedback(doc) {
+  const r = doc.review;
+  if (!r) return "";
+  const options = FIELDS.map(([k, label]) => `<option value="${k}">${label}</option>`).join("")
+    + '<option value="split">Matter split</option><option value="decision">Decision</option>';
+  return `<h3>Correct Cori</h3>
+    <form class="feedback" id="feedback-form">
+      <div class="row"><select id="fb-field">${options}</select>
+        <input type="text" id="fb-value" placeholder="Correct value" size="32" required>
+        <button class="btn secondary" type="submit">Save correction</button></div>
+      <div class="small muted" id="fb-list">${r.feedback.map((f) => `${esc(f.field)}: ${esc(f.cori_value)} → ${esc(f.ap_value)}`).join("<br>")}</div>
     </form>`;
-  $("#fb").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const f = new FormData(ev.target);
-    const field = f.get("field");
-    const body = { reviewer: f.get("reviewer"), cleared_flags: f.getAll("clear"),
-      corrections: field ? [{ field_name: field, agent_value: String(v.invoice?.[field]?.amount ?? v.invoice?.[field] ?? ""), corrected_value: f.get("value") }] : [] };
-    try { await api(`/invoices/${v.invoice_id}/feedback`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      toast("Feedback saved"); showDetail(v.invoice_id); } catch (e) { toast("Feedback failed: " + e.message); }
-  });
-  p.scrollIntoView({ behavior: "smooth" });
 }
 
-// ---------------------------------------------------------------- wire up
-$("#send").addEventListener("click", sendToCori);
-$("#filter").addEventListener("change", loadInvoices);
-$("#upload").addEventListener("change", (e) => uploadFiles(e.target.files));
-$("#select-all").addEventListener("change", (e) => {
-  document.querySelectorAll(".pick:not(:disabled)").forEach((c) => { c.checked = e.target.checked; });
-  updateSend();
+function renderPages(doc) {
+  const pages = doc.pages.length ? doc.pages : [{ page: 1, needs_ocr: false, reasons: [] }];
+  const tabs = pages.map((p) => `<button class="btn link page-btn" data-page="${p.page}">Page ${p.page}${p.ocr_text ? " (OCR)" : ""}</button>`).join("");
+  return `<div class="actions">${tabs}<a class="btn link" href="/documents/${doc.id}/file" target="_blank" rel="noopener">Open PDF</a></div>
+    <p class="small muted" id="page-note"></p>
+    <img class="page-img" id="page-img" alt="Invoice page image">`;
+}
+
+function showPage(doc, n) {
+  const p = doc.pages.find((x) => x.page === n);
+  $("#page-img").src = `/documents/${doc.id}/pages/${n}`;
+  $("#page-note").textContent = p && p.needs_ocr ? `LiteParse flagged this page for OCR: ${p.reasons.join(", ")}.` : "";
+}
+
+async function openDocument(id) {
+  const doc = await api(`/documents/${id}`);
+  current = doc;
+  const failed = doc.status === "FAILED"
+    ? `<div class="summary bad-box">${esc(doc.error)} <button class="btn link" data-retry="${doc.id}">Retry</button></div>` : "";
+  $("#detail").innerHTML = `<div class="panel-head"><h2>${esc(doc.filename)} <span class="mono small muted">document ${doc.id}</span></h2>
+      <div class="actions">${statusBadge(doc.status)}${doc.ocr_used ? '<span class="badge warn">OCR</span>' : ""}
+      <button class="btn secondary" id="close-detail">Close</button></div></div>
+    ${failed}
+    <div class="detail-cols">
+      <div>${renderReview(doc.review)}<h3>Fields read</h3>${renderFields(doc)}${renderFeedback(doc)}</div>
+      <div>${renderPages(doc)}</div>
+    </div>`;
+  $("#detail-panel").hidden = false;
+  showPage(doc, (doc.pages[0] || { page: 1 }).page);
+  $("#detail-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function saveFeedback(ev) {
+  ev.preventDefault();
+  const field = $("#fb-field").value;
+  const f = (current.extracted || {})[field];
+  const coriValue = f ? f.value : field === "decision" ? current.review.decision
+    : field === "split" ? current.review.splits.map((s) => `${s.matter_number} ${pct(Number(s.share))}`).join(" / ") : null;
+  try {
+    await api(`/reviews/${current.review.id}/feedback`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ corrections: [{ field, cori_value: coriValue === null ? null : String(coriValue), ap_value: $("#fb-value").value }] }) });
+    toast("Correction saved.");
+    openDocument(current.id);
+  } catch (e) { toast(`Could not save: ${e.message}`); }
+}
+
+// --- wiring -------------------------------------------------------------------------
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-open],[data-retry],[data-page],[data-tab],#close-detail");
+  if (!t) return;
+  if (t.dataset.tab) showTab(t.dataset.tab);
+  else if (t.dataset.retry) retry(Number(t.dataset.retry));
+  else if (t.dataset.page) showPage(current, Number(t.dataset.page));
+  else if (t.dataset.open) openDocument(Number(t.dataset.open)).catch((e) => toast(e.message));
+  else if (t.id === "close-detail") { $("#detail-panel").hidden = true; current = null; }
 });
-loadHealth();
-loadInvoices();
+document.addEventListener("change", (ev) => {
+  if (ev.target.classList.contains("pick")) updateSend();
+  if (ev.target.id === "select-all") { document.querySelectorAll(".pick:not(:disabled)").forEach((c) => { c.checked = ev.target.checked; }); updateSend(); }
+  if (ev.target.id === "upload") upload(ev.target.files);
+  if (ev.target.id === "decision-filter") loadReviews();
+  if (ev.target.id === "firm") loadDocuments();
+});
+document.addEventListener("submit", (ev) => { if (ev.target.id === "feedback-form") saveFeedback(ev); });
+$("#send").addEventListener("click", sendToCori);
+
+health();
+loadDocuments().catch((e) => toast(e.message));

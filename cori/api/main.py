@@ -1,4 +1,4 @@
-"""FastAPI application: API + demo UI.
+"""FastAPI application: API + review UI.
 
     uvicorn cori.api.main:app --reload
 """
@@ -14,31 +14,35 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from cori.api.routes import router
-from cori.db.connection import close_pools
-from cori.db.repository import recover_interrupted_batches
+from cori.db import store
+from cori.parsing.parser import close_parser, get_parser
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    try:  # batches run in-process; any left RUNNING by a previous server stop are released
-        stuck = recover_interrupted_batches()
-        if stuck:
-            logging.getLogger(__name__).warning("marked %d interrupted batch(es): %s", len(stuck), stuck)
+    try:  # Cori's own tables are created if missing; reference data comes from scripts/seed_mock_db.py
+        store.create_schema()
+        if not store.list_vendors(1):
+            log.warning("no vendors for firm 1 in %s; run python scripts/seed_mock_db.py", store.db_url())
     except Exception:
-        logging.getLogger(__name__).exception("could not check for interrupted batches (database down?)")
+        log.exception("could not prepare the database (%s)", store.db_url())
+    get_parser().warm_up()  # start the LiteParse worker pools before the first upload
     yield
-    close_pools()
+    close_parser()
 
 
 app = FastAPI(
     lifespan=lifespan,
     title="Cori Invoice Review API",
-    version="1.0.0",
-    description="Multi-agent first-pass invoice review for IAS. Cori advances invoices to the approval "
-                "section or routes them to human review. Cori never approves payment.",
+    version="2.0.0",
+    description="Cori replaces the Chrome River invoice workflow for IAS: upload a foreign counsel invoice, "
+                "Cori reads it (LiteParse, OCR when needed), checks it against the vendor master and billing "
+                "history, splits it across matters and routes it: AUTO_APPROVE (straight to the attorney "
+                "approvers) or AP_REVIEW (an AP clerk looks first). Cori never releases a payment.",
 )
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
