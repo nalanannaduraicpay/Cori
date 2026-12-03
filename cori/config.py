@@ -108,6 +108,13 @@ class ParserConfig(BaseModel):
     parse_timeout: float = 30  # seconds; a parse that runs longer is killed and the document FAILS
     dpi: float = 150  # render resolution for OCR and page screenshots
     line_y_tolerance: float = 4.0  # points; text items closer than this vertically share a line
+    ocr_engine: str = "tesseract"  # tesseract (LiteParse) | azure (Document Intelligence); CORI_OCR_ENGINE overrides
+
+    def engine(self) -> str:
+        engine = (os.getenv("CORI_OCR_ENGINE", "").strip() or self.ocr_engine).lower()
+        if engine not in ("tesseract", "azure"):
+            raise ValueError(f"unknown OCR engine {engine!r}: use tesseract or azure")
+        return engine
 
     def text_pool_size(self) -> int:
         return max(1, (os.cpu_count() or 2) - 1) if self.pool_size is None else self.pool_size
@@ -126,6 +133,16 @@ class ExtractionConfig(BaseModel):
     prompt: str = "extractor_lines.v1"
     confidence_cap: float = 0.95  # a field is never more certain than this, even on a clean text layer
     max_concurrent_uploads: int = 4
+
+
+class ChatConfig(BaseModel):
+    """Cori's conversation agent (cori/console/chat.py): read-only tools over the database."""
+    model: str = "claude-opus-5-5"
+    effort: str = "medium"  # low | medium | high | xhigh | max
+    max_tokens: int = 16000
+    prompt: str = "cori_chat.v1"
+    max_tool_rounds: int = 12  # model turns per question before Cori stops and says so
+    max_conversations: int = 50  # kept in memory; the oldest is dropped first
 
 
 class SeverityWeights(BaseModel):
@@ -166,6 +183,7 @@ class Settings(BaseModel):
     parser: ParserConfig = ParserConfig()
     extraction: ExtractionConfig = ExtractionConfig()
     review: ReviewConfig = ReviewConfig()
+    chat: ChatConfig = ChatConfig()
     extractors: dict[str, ExtractorConfig] = Field(default_factory=dict)
     consensus: ConsensusConfig = ConsensusConfig()
     validation: ValidationConfig = ValidationConfig()

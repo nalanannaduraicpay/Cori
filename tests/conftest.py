@@ -39,11 +39,13 @@ def mock_db(tmp_path, monkeypatch):
 
 @pytest.fixture(scope="session")
 def parser():
-    """In-process LiteParse (no worker pool) shared by the tests."""
+    """In-process LiteParse (no worker pool) shared by the tests; always Tesseract, whatever .env says."""
     from cori.config import ParserConfig
     from cori.parsing.parser import DocumentParser
 
-    p = DocumentParser(ParserConfig(pool_size=0, ocr_pool_size=0))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("CORI_OCR_ENGINE", raising=False)
+        p = DocumentParser(ParserConfig(pool_size=0, ocr_pool_size=0))
     yield p
     p.close()
 

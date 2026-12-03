@@ -4,7 +4,7 @@ Cori takes a foreign counsel invoice from raw PDF to a routing decision for IAS 
 
 | Chrome River step | Cori |
 |---|---|
-| CAPTURE (OCR) | LiteParse reads the PDF; OCR (Tesseract) runs only when a page needs it |
+| CAPTURE (OCR) | LiteParse reads the PDF; OCR (Tesseract, or Azure Document Intelligence with `CORI_OCR_ENGINE=azure`) runs only when a page needs it |
 | Field entry and verification | Extraction agent (Claude) + verification agent |
 | Coding (GL, client, matter) | Split agent |
 | Business rules, duplicate alerts | Verification agent + anomaly agent |
@@ -64,6 +64,30 @@ The seed data is dated relative to today, so re-run both scripts if the invoices
 
 ---
 
+## Cori Console (React)
+
+`web/` is a React app for watching the agents and talking to Cori:
+
+* **Chat with Cori**: Cori (Claude, `chat` in `config.yaml`) answers questions about documents, reviews, failures and the agents. It uses read-only tools over the database (`cori/console/tools.py`), and every lookup it makes shows as a chip you can open to see the exact data. It can *propose* "Send to Cori" or a retry. Nothing runs until you click **Confirm**, and the outcome is passed back to Cori. It never approves or pays anything. Chat needs `ANTHROPIC_API_KEY` in `.env`; the rest of the console works without it.
+* **Agent map**: Cori and every agent or step, laid out from the compiled LangGraph review graph plus the two upload steps. Each box shows its run count, failures and when it last ran (from `cori_agent_runs`), and the flags it raised on current reviews. Click a box for its rules with today's thresholds from `config.yaml`.
+* **Run replay**: pick a run under Activity. The map then shows which agents ran, failed or found something in that run, and what each one produced.
+* **Documents**: upload, Send to Cori, retry, and a drawer per document with the review, the split, the fields read and the full agent trace.
+* Views can be linked: `#run=<id>&node=<agent>&doc=<id>`.
+
+Run it on one port (the API serves the built app):
+
+```powershell
+cd web; npm install; npm run build; cd ..
+.venv\Scripts\uvicorn cori.api.main:app --port 8000
+# open http://localhost:8000/console
+```
+
+For development with hot reload, run the API as above and `npm run dev` in `web/`, then open http://localhost:5173 (Vite proxies the API on port 8000).
+
+The console polls every 3 s. Times come from the audit table, which stores them to the second, so short steps show as "< 1 s". Chat conversations are kept in the server's memory and are lost when it restarts.
+
+---
+
 ## Testing
 
 ```powershell
@@ -80,6 +104,7 @@ $env:CORI_LEGACY_TESTS=1; .venv\Scripts\python -m pytest tests\legacy   # the pr
 | `tests/test_agents.py` | each agent on fixture records: verify, anomaly, split, decide |
 | `tests/test_store.py` | reference tables are read-only to Cori, the status lifecycle, retry, duplicates, reviews |
 | `tests/test_end_to_end.py` | the six PDFs through the API: upload, Send to Cori, queue, duplicate upload, re-run, feedback, audit trail, retry |
+| `tests/test_console.py` | the console against what really ran (map nodes = agents in the audit table, review edges = the LangGraph graph, counts and flags = the database), Cori's tools, the chat loop with a fake Claude client, proposals only running on Confirm |
 
 To check extraction on your own invoices with Claude, upload them in the UI (fictional or properly authorized documents only) and compare the "Fields read" table with the PDF.
 
@@ -151,16 +176,46 @@ LiteParse runs Tesseract in-process. On first OCR it downloads `eng.traineddata`
 
 Alternatively `CORI_OCR_SERVER_URL` points LiteParse at an HTTP OCR server instead of the built-in Tesseract.
 
+## OCR with Azure Document Intelligence
+
+`parser.ocr_engine` in `config.yaml` (or `CORI_OCR_ENGINE` in `.env`) picks the engine: `tesseract` (default) or `azure`. With `azure`, LiteParse still reads every text layer for free; only the pages that need OCR go to Document Intelligence's `prebuilt-read` model (`cori/parsing/azure_ocr.py`). A page flagged only `sparse-text` that has native text keeps its text layer, so a digital invoice never costs an Azure call. Azure's words come back with their confidence, so the 85% field rule works as with Tesseract; `parse_json.engine` and each page's `ocr_engine` record which engine read it. Claude (the Anthropic key) never does OCR: it reads the numbered lines and extracts the fields.
+
+1. Azure portal → **Create a resource** → **Document Intelligence**. Pick a subscription, resource group, region and pricing tier: **F0** is free (500 pages a month, only the first 2 pages of each document), **S0** is pay as you go (`prebuilt-read` about $1.50 per 1,000 pages).
+2. Open the resource → **Keys and Endpoint**, and put the endpoint and KEY 1 in `.env`:
+   ```
+   AZURE_DOCINTEL_ENDPOINT=https://<resource-name>.cognitiveservices.azure.com/
+   AZURE_DOCINTEL_KEY=<key 1>
+   CORI_OCR_ENGINE=azure
+   ```
+3. Restart the API. It refuses to start with `CORI_OCR_ENGINE=azure` and no keys. An Azure error or a call slower than `parse_timeout` marks the document **FAILED** with the reason, and it can be retried.
+4. Check it: `pytest -m docintel` reads the scanned test invoice through the real service.
+
+If the resource shows no keys, the tenant has disabled key authentication; an admin has to allow it (Cori does not use Entra ID sign-in yet).
+
 ---
 
 ## Database
 
-`cori/db/store.py` is the only module that touches the database (SQLAlchemy). It defaults to SQLite at `data/cori_mock.db`; set `CORI_DB_URL=oracle+oracledb://...` for Oracle 26ai. Use a schema of its own there: the legacy Cori schema already has `VENDORS`, `CLIENTS` and `MATTERS` tables.
+`cori/db/store.py` is the only module that touches the database (SQLAlchemy). It defaults to SQLite at `data/cori_mock.db`. `CORI_DB_URL` points it at PostgreSQL (psycopg 3) or Oracle 26ai (`oracle+oracledb://...`; use a schema of its own there, the legacy Cori schema already has `VENDORS`, `CLIENTS` and `MATTERS` tables).
+
+### Hosted PostgreSQL (Neon, free)
+
+1. Sign up at [neon.tech](https://neon.tech), create a project and a database named `cori`.
+2. **Connect** → copy the connection string into `.env`, as Neon gives it (pooled or direct both work; Cori adds the psycopg driver itself):
+   ```
+   CORI_DB_URL=postgresql://<user>:<password>@ep-xxxx.<region>.aws.neon.tech/cori?sslmode=require
+   ```
+   URL-encode special characters in the password (`@` → `%40`, `#` → `%23`).
+3. `python scripts/seed_mock_db.py` creates the tables and loads the fictional reference data. **It drops and recreates every table in that database**; give Cori a database of its own.
+4. Start the API as usual; startup creates any missing tables and reads the vendors, so a bad URL fails at once.
+5. Check it: `$env:CORI_TEST_POSTGRES=1; pytest -m postgres` runs the store tests against it (and reseeds it).
+
+Supabase works the same way (Project → Connect; the session pooler on port 5432 or the transaction pooler on 6543). Any PostgreSQL 13+ does, including a local one.
 
 * **Reference tables** (read-only to Cori; loaded only by `scripts/seed_mock_db.py`): `firms`, `attorneys`, `clients`, `matters`, `vendors`, `vendor_bank_accounts`, `invoice_history`, `invoice_history_lines`. A write from Cori raises `PermissionError`.
 * **Cori tables**: `cori_documents`, `cori_reviews`, `cori_flags`, `cori_splits`, `cori_feedback`, `cori_agent_runs`.
 * **Document status**: UPLOADED -> PARSED -> EXTRACTED -> REVIEWED (re-runs allowed), or FAILED with a plain-English error; a FAILED document can be retried from its saved original.
-* Money is stored as exact decimals (TEXT in SQLite, `NUMBER(18,4)` in Oracle) and returned by the API as strings.
+* Money is stored as exact decimals (TEXT in SQLite, `NUMERIC(18,4)` in PostgreSQL, `NUMBER(18,4)` in Oracle) and returned by the API as strings.
 
 ## API
 

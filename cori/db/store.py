@@ -1,8 +1,10 @@
 """Cori's database: the only module that reads or writes it (SQLAlchemy 2 Core).
 
 ``CORI_DB_URL`` picks the database; the default is the SQLite mock at
-``data/cori_mock.db``. The same tables run on Oracle through the oracledb
-dialect (``oracle+oracledb://user:pwd@host:1521/?service_name=FREEPDB1``).
+``data/cori_mock.db``. The same tables run on PostgreSQL through psycopg 3
+(``postgresql://user:pwd@host/cori?sslmode=require``, as Neon or Supabase
+hand it out) and on Oracle through the oracledb dialect
+(``oracle+oracledb://user:pwd@host:1521/?service_name=FREEPDB1``).
 
 Two kinds of tables:
 
@@ -12,8 +14,8 @@ Two kinds of tables:
 * ``cori_*`` tables are Cori's own output. Every runtime write goes through
   ``_insert`` / ``_update``, which refuse any other table.
 
-Money is exact ``Decimal`` on every backend (TEXT in SQLite, NUMBER in Oracle).
-JSON columns are text (CLOB in Oracle) holding JSON.
+Money is exact ``Decimal`` on every backend (TEXT in SQLite, NUMERIC in
+PostgreSQL, NUMBER in Oracle). JSON columns are text (CLOB in Oracle) holding JSON.
 """
 from __future__ import annotations
 
@@ -259,6 +261,9 @@ _lock = threading.Lock()
 
 def db_url() -> str:
     url = os.getenv("CORI_DB_URL", "").strip()
+    for bare in ("postgres://", "postgresql://"):  # hosted Postgres URLs name no driver; use psycopg 3
+        if url.startswith(bare):
+            url = "postgresql+psycopg://" + url[len(bare):]
     return url or f"sqlite:///{(ROOT / 'data' / 'cori_mock.db').as_posix()}"
 
 
@@ -279,6 +284,11 @@ def engine() -> Engine:
                     os.makedirs(os.path.dirname(os.path.abspath(url.database)), exist_ok=True)
                 _engine = sa.create_engine(url, connect_args={"check_same_thread": False, "timeout": 60})
                 sa.event.listen(_engine, "connect", _sqlite_pragmas)
+            elif url.get_backend_name() == "postgresql":
+                # Hosted Postgres drops idle connections (Neon suspends its compute), and a transaction
+                # pooler such as Supabase's port 6543 cannot hold prepared statements.
+                _engine = sa.create_engine(url, pool_pre_ping=True, pool_recycle=300,
+                                           connect_args={"prepare_threshold": None})
             else:
                 _engine = sa.create_engine(url, pool_pre_ping=True)
         return _engine
@@ -592,3 +602,90 @@ def agent_runs(document_id: int, run_id: str | None = None) -> list[dict]:
         q = q.where(cori_agent_runs.c.run_id == run_id)
     with engine().connect() as conn:
         return _rows(conn.execute(q.order_by(cori_agent_runs.c.id)))
+
+
+# ----------------------------------------------------------------------------
+# console (read-only overviews for the React console and Cori's chat tools)
+# ----------------------------------------------------------------------------
+def list_firms() -> list[dict]:
+    with engine().connect() as conn:
+        return _rows(conn.execute(sa.select(firms).order_by(firms.c.id)))
+
+
+def document_status_counts() -> dict[str, int]:
+    q = sa.select(cori_documents.c.status, sa.func.count()).group_by(cori_documents.c.status)
+    with engine().connect() as conn:
+        return {status: n for status, n in conn.execute(q)}
+
+
+def latest_flag_counts() -> list[dict]:
+    """Flags on the latest review of each document, counted by agent and severity."""
+    latest = (sa.select(sa.func.max(cori_reviews.c.id)).group_by(cori_reviews.c.document_id)).scalar_subquery()
+    q = (sa.select(cori_flags.c.agent, cori_flags.c.severity, sa.func.count().label("count"))
+         .where(cori_flags.c.review_id.in_(latest)).group_by(cori_flags.c.agent, cori_flags.c.severity))
+    with engine().connect() as conn:
+        return _rows(conn.execute(q))
+
+
+_RUN_SUMMARY_COLS = [c for c in cori_agent_runs.c if c.name != "output_json"]
+
+
+def recent_agent_runs(limit: int = 100, after_id: int | None = None) -> list[dict]:
+    """Agent runs across all documents, newest first, without their output, with the document's file name."""
+    q = (sa.select(*_RUN_SUMMARY_COLS, cori_documents.c.filename)
+         .select_from(cori_agent_runs.outerjoin(cori_documents, cori_documents.c.id == cori_agent_runs.c.document_id))
+         .order_by(cori_agent_runs.c.id.desc()).limit(limit))
+    if after_id is not None:
+        q = q.where(cori_agent_runs.c.id > after_id)
+    with engine().connect() as conn:
+        return _rows(conn.execute(q))
+
+
+def agent_run_stats() -> list[dict]:
+    """Per agent: how many runs ended OK or ERROR, and when it last ran."""
+    q = (sa.select(cori_agent_runs.c.agent, cori_agent_runs.c.status, sa.func.count().label("count"),
+                   sa.func.max(cori_agent_runs.c.finished_at).label("last_finished_at"),
+                   sa.func.max(cori_agent_runs.c.id).label("last_id"))
+         .group_by(cori_agent_runs.c.agent, cori_agent_runs.c.status))
+    with engine().connect() as conn:
+        return _rows(conn.execute(q))
+
+
+def runs_by_run_id(run_id: str) -> list[dict]:
+    """Every agent row of one run (an upload, or one "Send to Cori" batch), in the order they finished."""
+    q = (sa.select(cori_agent_runs, cori_documents.c.filename)
+         .select_from(cori_agent_runs.outerjoin(cori_documents, cori_documents.c.id == cori_agent_runs.c.document_id))
+         .where(cori_agent_runs.c.run_id == run_id).order_by(cori_agent_runs.c.id))
+    with engine().connect() as conn:
+        return _rows(conn.execute(q))
+
+
+def recent_runs(limit: int = 30) -> list[dict]:
+    """Runs (grouped by run_id), newest first: when, how many documents, how many agent errors."""
+    r = cori_agent_runs
+    q = (sa.select(r.c.run_id, sa.func.min(r.c.started_at).label("started_at"),
+                   sa.func.max(r.c.finished_at).label("finished_at"), sa.func.max(r.c.id).label("last_id"),
+                   sa.func.count(sa.distinct(r.c.document_id)).label("documents"),
+                   sa.func.count().label("steps"),
+                   sa.func.sum(sa.case((r.c.status == "ERROR", 1), else_=0)).label("errors"))
+         .group_by(r.c.run_id).order_by(sa.func.max(r.c.id).desc()).limit(limit))
+    with engine().connect() as conn:
+        return _rows(conn.execute(q))
+
+
+def documents_with_extraction(firm_id: int | None = None) -> list[dict]:
+    """Documents with their extracted fields (no parse output), newest first; for searching."""
+    cols = [c for c in cori_documents.c if c.name != "parse_json"]
+    q = sa.select(*cols).order_by(cori_documents.c.id.desc())
+    if firm_id is not None:
+        q = q.where(cori_documents.c.firm_id == firm_id)
+    with engine().connect() as conn:
+        return _rows(conn.execute(q))
+
+
+def agent_runs_by_ids(ids: Iterable[int]) -> list[dict]:
+    ids = sorted({i for i in ids if i is not None})
+    if not ids:
+        return []
+    with engine().connect() as conn:
+        return _rows(conn.execute(sa.select(*_RUN_SUMMARY_COLS).where(cori_agent_runs.c.id.in_(ids))))

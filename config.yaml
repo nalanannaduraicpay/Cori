@@ -12,6 +12,7 @@ parser:                     # LiteParse. OCR language/server/tessdata: CORI_OCR_
   parse_timeout: 30         # seconds; longer parses are killed and the document is marked FAILED
   dpi: 150                  # OCR and page-screenshot resolution
   line_y_tolerance: 4.0     # points; text items closer than this vertically form one line
+  ocr_engine: tesseract     # tesseract | azure (Document Intelligence prebuilt-read; AZURE_DOCINTEL_ENDPOINT / KEY in .env); CORI_OCR_ENGINE overrides
 
 extraction:                 # LLM_PROVIDER=anthropic (key in .env) or mock (offline, no API calls)
   model: claude-opus-5-5    # override with CORI_EXTRACTION_MODEL
@@ -34,6 +35,14 @@ review:                     # every threshold the review graph uses
   auto_approve_min_confidence: 0.90
   severity_weights: {high: 50, medium: 20, low: 5}
   risk_cap: 100
+
+chat:                       # Cori, the conversation agent in the console (needs ANTHROPIC_API_KEY, whatever LLM_PROVIDER says)
+  model: claude-opus-5-5
+  effort: medium
+  max_tokens: 16000
+  prompt: cori_chat.v1
+  max_tool_rounds: 12
+  max_conversations: 50
 
 # ---------------------------------------------------------------------------
 # Legacy (cori/legacy only): Azure extractors, InvoicePipeline and GEX verification

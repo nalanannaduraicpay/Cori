@@ -8,6 +8,7 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
 oracledb>=2.4
+psycopg[binary]>=3.2
 sqlalchemy>=2.0
 azure-ai-documentintelligence>=1.0
 pdfplumber>=0.11

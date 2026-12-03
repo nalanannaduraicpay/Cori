@@ -106,7 +106,8 @@ def process(document_id: int, filename: str, data: bytes, settings: Settings, pa
         original.write_bytes(data)
         store.update_document(document_id, file_path=str(original))
     store.log_agent_run(run_id=run_id, document_id=document_id, agent="parser", started_at=started,
-                        status="ERROR" if parse_error else "OK", model="liteparse", error=parse_error,
+                        status="ERROR" if parse_error else "OK", error=parse_error,
+                        model=parsed.engine if parsed else "liteparse",
                         output=None if parsed is None else {
                             "ocr_enabled": parsed.ocr_enabled, "ocr_used": parsed.ocr_used,
                             "mean_confidence": parsed.mean_confidence, "pages": parsed.pages})

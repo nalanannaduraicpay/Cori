@@ -4,6 +4,17 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 
+def test_hosted_postgres_urls_use_psycopg(monkeypatch):
+    from cori.db import store
+
+    monkeypatch.setenv("CORI_DB_URL", "postgres://u:p@ep-x.neon.tech/cori?sslmode=require")
+    assert store.db_url() == "postgresql+psycopg://u:p@ep-x.neon.tech/cori?sslmode=require"
+    monkeypatch.setenv("CORI_DB_URL", "postgresql://u:p@db.supabase.co:6543/postgres")
+    assert store.db_url() == "postgresql+psycopg://u:p@db.supabase.co:6543/postgres"
+    monkeypatch.setenv("CORI_DB_URL", "postgresql+psycopg://u:p@localhost/cori")
+    assert store.db_url() == "postgresql+psycopg://u:p@localhost/cori"
+
+
 def test_seeded_reference_data(mock_db):
     store = mock_db
     assert len(store.list_vendors(1)) == 4
