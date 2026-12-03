@@ -22,7 +22,7 @@ Verified 2026-11-06 on Windows 11, Python 3.12, SQLite mock database, LiteParse 
 
 | Check | Result |
 |---|---|
-| `pytest` | 126 passed (unit, agents, store, end-to-end through the API) |
+| `pytest` | 150 passed, 7 skipped (unit, agents, store, console, end-to-end through the API; the skips need a live Postgres or Azure resource). Re-run 2026-12-03 |
 | The six test invoices through the running server (HTTP) | 6/6 as expected (table below) |
 | Legacy suite (`CORI_LEGACY_TESTS=1 pytest tests/legacy`) | 240 passed, 22 skipped |
 | Live Claude extraction | **Not run yet**: no API key was set, so extraction used the offline mock reader. The Claude call is covered by a unit test with a fake client. |
